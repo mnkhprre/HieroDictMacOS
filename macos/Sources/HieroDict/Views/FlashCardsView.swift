@@ -24,6 +24,8 @@ struct FlashCardsView: View {
     @State private var isQuizRevealed: Bool = false
     @State private var sessionCorrect: Int = 0
     @State private var sessionAnswered: Int = 0
+    @State private var sessionCurrentStreak: Int = 0
+    @State private var sessionBestStreak: Int = 0
     @State private var missedLiteralIds: [Int] = []
     @State private var isSessionFinished: Bool = false
 
@@ -92,6 +94,7 @@ struct FlashCardsView: View {
             }
         }
         .onAppear {
+            store.refreshFlashStreak()
             if deck.isEmpty {
                 rebuildDeck(resetSession: true)
             }
@@ -149,10 +152,12 @@ struct FlashCardsView: View {
         .alert("Reset All Flash Card Statistics?", isPresented: $confirmResetAll) {
             Button("Reset All", role: .destructive) {
                 store.resetFlashStats(category: nil)
+                sessionCurrentStreak = 0
+                sessionBestStreak = 0
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This clears your practiced accuracy history across all 460 phonetic signs.")
+            Text("This clears your practiced accuracy history and daily/answer streaks across all 460 phonetic signs.")
         }
         .alert(
             "Reset \(confirmResetCategory?.title ?? "") Statistics?",
@@ -188,6 +193,8 @@ struct FlashCardsView: View {
                 .frame(maxWidth: 480)
 
                 Spacer()
+
+                dailyStreakBadge
 
                 if studyMode == .quiz || studyMode == .slideShow {
                     Picker("Direction", selection: $direction) {
@@ -231,6 +238,70 @@ struct FlashCardsView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
+    }
+
+    private var dailyStreakBadge: some View {
+        let streak = store.flashStreak
+        let isLit = streak.practicedToday
+        let hasActiveStreak = streak.currentDayStreak > 0
+        let tint: Color = isLit ? .orange : (hasActiveStreak ? Color.orange.opacity(0.78) : .secondary)
+        let dayLabel = streak.currentDayStreak == 1 ? "1 day daily streak" : "\(streak.currentDayStreak) days daily streak"
+        let todayLabel = streak.practicedToday
+            ? "\(streak.todayAttempts) card\(streak.todayAttempts == 1 ? "" : "s") today"
+            : "Practice 1 card today to keep streak"
+
+        return Button {
+            studyMode = .statistics
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: isLit ? "flame.fill" : "flame")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("\(streak.currentDayStreak)d")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .contentTransition(.numericText())
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(
+                Capsule()
+                    .fill(isLit ? Color.orange.opacity(0.16) : AppTheme.cardBackground)
+            )
+            .overlay(
+                Capsule()
+                    .stroke(isLit ? Color.orange.opacity(0.45) : AppTheme.subtleBorder, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .help("\(dayLabel) · \(todayLabel) · Best answer streak: \(streak.bestAnswerStreak)")
+    }
+
+    private var answerStreakPill: some View {
+        let current = store.flashStreak.currentAnswerStreak
+        let best = store.flashStreak.bestAnswerStreak
+        let isHot = current >= 3
+        let tint: Color = isHot ? .orange : (current > 0 ? AppTheme.slateAccent : .secondary)
+
+        return HStack(spacing: 4) {
+            Image(systemName: current > 0 ? "flame.fill" : "flame")
+                .font(.system(size: 11.5, weight: .semibold))
+            Text("\(current)")
+                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                .contentTransition(.numericText())
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(
+            Capsule()
+                .fill(isHot ? Color.orange.opacity(0.16) : (current > 0 ? AppTheme.slateAccent.opacity(0.12) : AppTheme.cardBackground))
+        )
+        .overlay(
+            Capsule()
+                .stroke(isHot ? Color.orange.opacity(0.45) : AppTheme.subtleBorder, lineWidth: 1)
+        )
+        .animation(.snappy(duration: 0.2), value: current)
+        .help("Current correct answer streak: \(current) · All-time best: \(best)")
     }
 
     private func categoryChip(category: LiteralCategory, count: Int) -> some View {
@@ -328,7 +399,9 @@ struct FlashCardsView: View {
 
                             Spacer()
 
-                            HStack(spacing: 12) {
+                            HStack(spacing: 10) {
+                                answerStreakPill
+
                                 Text("Score: \(sessionCorrect) / \(sessionAnswered)")
                                     .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(AppTheme.slateAccent)
@@ -592,6 +665,27 @@ struct FlashCardsView: View {
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
 
+                HStack(spacing: 10) {
+                    summaryMetricPill(
+                        icon: "target",
+                        tint: pct >= 80 ? .green : AppTheme.slateAccent,
+                        title: "Accuracy",
+                        value: "\(pct)%"
+                    )
+                    summaryMetricPill(
+                        icon: "bolt.fill",
+                        tint: sessionBestStreak >= 3 ? .orange : AppTheme.slateAccent,
+                        title: "Session Streak",
+                        value: "\(sessionBestStreak)"
+                    )
+                    summaryMetricPill(
+                        icon: "flame.fill",
+                        tint: store.flashStreak.practicedToday ? .orange : .secondary,
+                        title: "Daily Streak",
+                        value: "\(store.flashStreak.currentDayStreak)d"
+                    )
+                }
+
                 HStack(spacing: 12) {
                     Button {
                         rebuildDeck(resetSession: true)
@@ -609,6 +703,8 @@ struct FlashCardsView: View {
                             isQuizRevealed = false
                             sessionCorrect = 0
                             sessionAnswered = 0
+                            sessionCurrentStreak = 0
+                            sessionBestStreak = 0
                             missedLiteralIds = []
                             isSessionFinished = false
                             prepareQuizChoicesForCurrentCard()
@@ -903,6 +999,8 @@ struct FlashCardsView: View {
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                streakOverviewCard
+
                 HStack(spacing: 12) {
                     statSummaryCard(title: "Cards Practiced", value: "\(practiced.count) / \(all.count)", subtitle: "Unique phonetic signs")
                     statSummaryCard(title: "Total Attempts", value: "\(totalAttempts)", subtitle: "\(totalCorrect) right · \(totalWrong) wrong")
@@ -915,7 +1013,7 @@ struct FlashCardsView: View {
                         Text("Category Breakdown")
                             .font(.system(size: 15, weight: .bold))
                         Spacer()
-                        if totalAttempts > 0 {
+                        if totalAttempts > 0 || store.flashStreak.totalActiveDays > 0 || store.flashStreak.bestAnswerStreak > 0 {
                             Button("Reset All Statistics", role: .destructive) {
                                 confirmResetAll = true
                             }
@@ -1038,6 +1136,195 @@ struct FlashCardsView: View {
         )
     }
 
+    private func summaryMetricPill(icon: String, tint: Color, title: String, value: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(tint)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(value)
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
+                Text(title)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(AppTheme.cardBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(AppTheme.subtleBorder, lineWidth: 1)
+                )
+        )
+    }
+
+    private var streakOverviewCard: some View {
+        let streak = store.flashStreak
+        let isLit = streak.practicedToday
+        let flameTint: Color = isLit ? .orange : (streak.currentDayStreak > 0 ? Color.orange.opacity(0.75) : .secondary)
+        let activeInWeek = streak.recentDays.filter(\.isCompleted).count
+
+        let statusText: String = {
+            if streak.practicedToday {
+                let cardWord = streak.todayAttempts == 1 ? "card" : "cards"
+                return "Practiced today · \(streak.todayAttempts) \(cardWord) (\(streak.todayCorrect) correct)"
+            } else if streak.currentDayStreak > 0 {
+                return "Practice 1 card today to keep your streak alive"
+            } else {
+                return "Answer a quiz card today to start your daily streak"
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 16) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(isLit ? Color.orange.opacity(0.18) : AppTheme.glyphTileBackground)
+                            .frame(width: 48, height: 48)
+                        Image(systemName: isLit ? "flame.fill" : "flame")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(flameTint)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("\(streak.currentDayStreak)")
+                                .font(.system(size: 28, weight: .bold, design: .rounded))
+                                .foregroundStyle(.primary)
+                                .contentTransition(.numericText())
+                            Text(streak.currentDayStreak == 1 ? "Day Streak" : "Days Streak")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(statusText)
+                            .font(.system(size: 12))
+                            .foregroundStyle(isLit ? Color.orange : .secondary)
+                    }
+                }
+
+                Spacer(minLength: 12)
+
+                HStack(spacing: 10) {
+                    streakMiniStat(
+                        title: "Best Daily",
+                        value: "\(streak.bestDayStreak)d",
+                        subtitle: "\(streak.totalActiveDays) active \(streak.totalActiveDays == 1 ? "day" : "days")"
+                    )
+                    streakMiniStat(
+                        title: "Answer Streak",
+                        value: "\(streak.currentAnswerStreak)",
+                        subtitle: "Best \(streak.bestAnswerStreak) in a row"
+                    )
+                }
+            }
+
+            if !streak.recentDays.isEmpty {
+                Divider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Last 7 Days")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(activeInWeek) / \(streak.recentDays.count) active")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach(streak.recentDays) { day in
+                            dayActivityTile(day)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(AppTheme.cardBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(isLit ? Color.orange.opacity(0.35) : AppTheme.subtleBorder, lineWidth: 1)
+                )
+        )
+    }
+
+    private func streakMiniStat(title: String, value: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 18, weight: .bold, design: .rounded))
+                .foregroundStyle(.primary)
+            Text(subtitle)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(AppTheme.glyphTileBackground)
+        )
+    }
+
+    private func dayActivityTile(_ day: FlashDayActivity) -> some View {
+        let helpDetail = day.isCompleted
+            ? "\(day.dayKey) · \(day.attempts) attempt\(day.attempts == 1 ? "" : "s") (\(day.correctCount) correct)"
+            : "\(day.dayKey) · No practice"
+
+        return VStack(spacing: 5) {
+            Text(day.weekdayLabel)
+                .font(.system(size: 10.5, weight: day.isToday ? .bold : .medium))
+                .foregroundStyle(day.isToday ? Color.primary : Color.secondary)
+
+            ZStack {
+                Circle()
+                    .fill(day.isCompleted ? Color.orange.opacity(0.18) : Color.clear)
+                    .frame(width: 28, height: 28)
+                    .overlay(
+                        Circle()
+                            .stroke(
+                                day.isCompleted
+                                    ? Color.orange
+                                    : (day.isToday ? Color.orange.opacity(0.55) : AppTheme.subtleBorder),
+                                lineWidth: day.isToday ? 1.5 : 1
+                            )
+                    )
+
+                if day.isCompleted {
+                    Image(systemName: "flame.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.orange)
+                } else {
+                    Circle()
+                        .fill(AppTheme.subtleBorder)
+                        .frame(width: 5, height: 5)
+                }
+            }
+
+            Text(day.attempts > 0 ? "\(day.attempts)" : "–")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(day.isCompleted ? Color.primary : Color.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(day.isToday ? Color.orange.opacity(0.06) : Color.clear)
+        )
+        .help(helpDetail)
+    }
+
     private func rebuildDeck(resetSession: Bool) {
         let base = filteredLiterals
         deck = isShuffled ? base.shuffled() : base
@@ -1048,6 +1335,8 @@ struct FlashCardsView: View {
             isQuizRevealed = false
             sessionCorrect = 0
             sessionAnswered = 0
+            sessionCurrentStreak = 0
+            sessionBestStreak = 0
             missedLiteralIds = []
             isSessionFinished = false
         }
@@ -1102,7 +1391,10 @@ struct FlashCardsView: View {
         let isCorrect = choice.id == target.id
         if isCorrect {
             sessionCorrect += 1
+            sessionCurrentStreak += 1
+            sessionBestStreak = max(sessionBestStreak, sessionCurrentStreak)
         } else {
+            sessionCurrentStreak = 0
             missedLiteralIds.append(target.id)
         }
         store.recordFlashAttempt(literalId: target.id, isCorrect: isCorrect)
@@ -1113,6 +1405,7 @@ struct FlashCardsView: View {
         selectedChoiceId = nil
         isQuizRevealed = true
         sessionAnswered += 1
+        sessionCurrentStreak = 0
         missedLiteralIds.append(target.id)
         store.recordFlashAttempt(literalId: target.id, isCorrect: false)
     }

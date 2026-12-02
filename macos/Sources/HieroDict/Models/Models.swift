@@ -616,3 +616,38 @@ struct FlashLiteral: Identifiable, Hashable {
         return badges
     }
 }
+
+struct FlashDayActivity: Identifiable, Hashable, Sendable {
+    let dayKey: String
+    let weekdayLabel: String
+    let attempts: Int
+    let correctCount: Int
+    let isToday: Bool
+
+    var id: String { dayKey }
+    var isCompleted: Bool { attempts > 0 }
+}
+
+struct FlashStreakSummary: Hashable, Sendable {
+    let currentDayStreak: Int
+    let bestDayStreak: Int
+    let practicedToday: Bool
+    let todayAttempts: Int
+    let todayCorrect: Int
+    let currentAnswerStreak: Int
+    let bestAnswerStreak: Int
+    let totalActiveDays: Int
+    let recentDays: [FlashDayActivity]
+
+    static let empty = FlashStreakSummary(
+        currentDayStreak: 0,
+        bestDayStreak: 0,
+        practicedToday: false,
+        todayAttempts: 0,
+        todayCorrect: 0,
+        currentAnswerStreak: 0,
+        bestAnswerStreak: 0,
+        totalActiveDays: 0,
+        recentDays: []
+    )
+}

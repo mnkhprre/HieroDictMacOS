@@ -54,6 +54,7 @@ final class HieroDictStore: ObservableObject {
     @Published var cartoucheSignFrequencies: [CartoucheSignFrequency] = []
     @Published var selectedPharaoh: Pharaoh? = nil
     @Published var flashLiterals: [FlashLiteral] = []
+    @Published var flashStreak: FlashStreakSummary = .empty
 
     private var database: SQLiteDatabaseStore?
     private var entryById: [Int: HieroEntry] = [:]
@@ -108,6 +109,7 @@ final class HieroDictStore: ObservableObject {
         let pharaohs: [Pharaoh]
         let cartoucheSignFrequencies: [CartoucheSignFrequency]
         let flashLiterals: [FlashLiteral]
+        let flashStreak: FlashStreakSummary
     }
 
     /// Opens (and on first launch / upgrade, copies) the database and reads everything the UI
@@ -137,7 +139,8 @@ final class HieroDictStore: ObservableObject {
             dynasties: store.fetchPharaohDynasties(),
             pharaohs: store.fetchAllPharaohsWithCartouches(),
             cartoucheSignFrequencies: frequencies,
-            flashLiterals: store.fetchFlashLiterals()
+            flashLiterals: store.fetchFlashLiterals(),
+            flashStreak: store.fetchFlashStreakSummary()
         )
     }
 
@@ -172,6 +175,7 @@ final class HieroDictStore: ObservableObject {
             selectedPharaoh = data.pharaohs.first { $0.id == "18-13" } ?? data.pharaohs.first
         }
         flashLiterals = data.flashLiterals
+        flashStreak = data.flashStreak
         if activeSignFilter != nil {
             refreshDictionaryEntries()
         } else {
@@ -309,9 +313,16 @@ final class HieroDictStore: ObservableObject {
         return prefix.isEmpty ? code : prefix
     }
 
+    func refreshFlashStreak() {
+        guard let database else { return }
+        flashStreak = database.fetchFlashStreakSummary()
+    }
+
     func recordFlashAttempt(literalId: Int, isCorrect: Bool) {
         let now = Date().timeIntervalSince1970
-        database?.recordFlashAttempt(literalId: literalId, isCorrect: isCorrect, timestamp: now)
+        if let updated = database?.recordFlashAttempt(literalId: literalId, isCorrect: isCorrect, timestamp: now) {
+            flashStreak = updated
+        }
         if let idx = flashLiterals.firstIndex(where: { $0.id == literalId }) {
             if isCorrect {
                 flashLiterals[idx].correctCount += 1
@@ -323,7 +334,9 @@ final class HieroDictStore: ObservableObject {
     }
 
     func resetFlashStats(category: LiteralCategory?) {
-        database?.resetFlashStats(category: category)
+        if let updated = database?.resetFlashStats(category: category) {
+            flashStreak = updated
+        }
         for idx in flashLiterals.indices {
             if category == nil || flashLiterals[idx].category == category {
                 flashLiterals[idx].correctCount = 0
