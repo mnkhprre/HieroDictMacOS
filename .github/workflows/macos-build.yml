@@ -13,44 +13,145 @@ on:
       - master
   workflow_dispatch:
     inputs:
+      bump:
+        description: "Version increment relative to the previous GitHub Release"
+        required: false
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
       release_tag:
-        description: "Optional version tag to publish as a GitHub Release (e.g. v1.1.0)"
+        description: "Optional explicit version tag override (e.g. v2.0.0)"
         required: false
         type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: macos-build-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build-macos:
-    name: Build Universal macOS DMG
+  build-and-release:
+    name: Build & Release Universal macOS DMG
     runs-on: macos-15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Check Swift & Xcode toolchain
         run: |
           xcodebuild -version
           swift --version
 
-      - name: Resolve release version
+      - name: Resolve next release version
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_BUMP: ${{ inputs.bump }}
         run: |
-          INPUT_TAG="${{ inputs.release_tag }}"
-          if [[ -n "$INPUT_TAG" ]]; then
-            TAG_VAL="v${INPUT_TAG#v}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG_VAL="${GITHUB_REF_NAME}"
-          else
-            PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos/Packaging/Info.plist 2>/dev/null || echo '1.1.0')"
-            TAG_VAL="v${PLIST_VER}"
-          fi
-          APP_VER="${TAG_VAL#v}"
-          echo "tag_name=${TAG_VAL}" >> "$GITHUB_OUTPUT"
-          echo "app_version=${APP_VER}" >> "$GITHUB_OUTPUT"
-          echo "build_num=${GITHUB_RUN_NUMBER:-1}" >> "$GITHUB_OUTPUT"
+          python3 - <<'PY'
+          import os
+          import plistlib
+          import re
+          import subprocess
+
+          SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?$")
+
+          def parse_semver(raw: str):
+              m = SEMVER_RE.match(raw.strip())
+              if not m:
+                  return None
+              return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+          def read_cmd(cmd):
+              try:
+                  return subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL).splitlines()
+              except Exception:
+                  return []
+
+          input_tag = os.environ.get("INPUT_TAG", "").strip()
+          input_bump = os.environ.get("INPUT_BUMP", "").strip().lower()
+          github_ref = os.environ.get("GITHUB_REF", "")
+          github_ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+
+          bump = input_bump if input_bump in ("patch", "minor", "major") else "patch"
+          if event_name == "push" and not input_bump:
+              commit_msg = "\n".join(read_cmd(["git", "log", "-1", "--pretty=%B"])).lower()
+              if "[major]" in commit_msg:
+                  bump = "major"
+              elif "[minor]" in commit_msg:
+                  bump = "minor"
+
+          prev_tag = ""
+          if input_tag:
+              tag_name = "v" + input_tag.lstrip("v")
+          elif github_ref.startswith("refs/tags/v"):
+              tag_name = github_ref_name
+          else:
+              candidates = []
+              if repo:
+                  release_tags = read_cmd([
+                      "gh", "api", "--paginate",
+                      f"repos/{repo}/releases",
+                      "--jq", ".[] | select(.draft == false) | .tag_name",
+                  ])
+                  candidates.extend(release_tags)
+              candidates.extend(read_cmd(["git", "tag", "-l", "v*"]))
+
+              parsed = {}
+              for raw in candidates:
+                  ver = parse_semver(raw)
+                  if ver is not None:
+                      parsed[ver] = "v" + raw.strip().lstrip("v")
+
+              if parsed:
+                  latest_ver = max(parsed.keys())
+                  prev_tag = parsed[latest_ver]
+                  major, minor, patch = latest_ver
+                  if bump == "major":
+                      next_ver = (major + 1, 0, 0)
+                  elif bump == "minor":
+                      next_ver = (major, minor + 1, 0)
+                  else:
+                      next_ver = (major, minor, patch + 1)
+                  tag_name = f"v{next_ver[0]}.{next_ver[1]}.{next_ver[2]}"
+              else:
+                  fallback = "1.0.0"
+                  plist_path = os.path.join("macos", "Packaging", "Info.plist")
+                  if os.path.isfile(plist_path):
+                      try:
+                          with open(plist_path, "rb") as f:
+                              plist = plistlib.load(f)
+                          val = str(plist.get("CFBundleShortVersionString", "")).strip()
+                          ver = parse_semver(val)
+                          if ver is not None:
+                              fallback = f"{ver[0]}.{ver[1]}.{ver[2]}"
+                      except Exception:
+                          pass
+                  tag_name = f"v{fallback}"
+
+          app_version = tag_name.lstrip("v")
+          build_num = os.environ.get("GITHUB_RUN_NUMBER", "1")
+
+          print(f"Previous release: {prev_tag or '(none)'} -> Next release: {tag_name} (bump: {bump})")
+
+          output_path = os.environ["GITHUB_OUTPUT"]
+          with open(output_path, "a", encoding="utf-8") as out:
+              out.write(f"prev_tag={prev_tag}\n")
+              out.write(f"tag_name={tag_name}\n")
+              out.write(f"app_version={app_version}\n")
+              out.write(f"build_num={build_num}\n")
+          PY
 
       - name: Build Universal .app and .dmg
         run: |
@@ -64,14 +165,16 @@ jobs:
       - name: Upload DMG build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HieroDict-macOS-Universal-DMG
+          name: HieroDict-macOS-Universal-DMG-${{ steps.version.outputs.tag_name }}
           path: macos/dist/HieroDict-macOS-Universal.dmg
 
       - name: Publish DMG to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
           name: HieroDict ${{ steps.version.outputs.tag_name }}
           generate_release_notes: true
+          make_latest: "true"
           files: macos/dist/HieroDict-macOS-Universal.dmg
