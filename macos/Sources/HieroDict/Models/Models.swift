@@ -660,6 +660,28 @@ enum FlashDeckScope: Hashable, Identifiable, CaseIterable {
     }
 }
 
+enum FlashMixedDeckLimit: Int, CaseIterable, Identifiable, Hashable {
+    case limit20 = 20
+    case limit30 = 30
+    case limit50 = 50
+    case limit100 = 100
+    case all = 0
+
+    var id: Int { rawValue }
+
+    var maxCards: Int? {
+        self == .all ? nil : rawValue
+    }
+
+    var shortLabel: String {
+        self == .all ? "All" : "\(rawValue) cards"
+    }
+
+    var menuLabel: String {
+        self == .all ? "All signs" : "\(rawValue) cards"
+    }
+}
+
 struct FlashDayActivity: Identifiable, Hashable, Sendable {
     let dayKey: String
     let weekdayLabel: String

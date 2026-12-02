@@ -6,6 +6,7 @@ struct FlashCardsView: View {
     let glyphScale: GlyphScale
 
     @AppStorage("transliterationModel") private var transliterationModelRaw: String = TransliterationModel.british.rawValue
+    @AppStorage("flashMixedDeckLimit") private var mixedDeckLimitRaw: Int = FlashMixedDeckLimit.limit50.rawValue
     @Environment(\.useColorHieroglyphs) private var useColorHieroglyphs
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.hieroFontChoice) private var hieroFontChoice
@@ -46,6 +47,15 @@ struct FlashCardsView: View {
 
     private var translitModel: TransliterationModel {
         TransliterationModel(rawValue: transliterationModelRaw) ?? .british
+    }
+
+    private var mixedDeckLimit: FlashMixedDeckLimit {
+        FlashMixedDeckLimit(rawValue: mixedDeckLimitRaw) ?? .limit50
+    }
+
+    private var isMixedDeckCapped: Bool {
+        guard selectedScope == .allMixed, let limit = mixedDeckLimit.maxCards else { return false }
+        return filteredLiterals.count > limit
     }
 
     private var categoryLiterals: [FlashLiteral] {
@@ -124,6 +134,11 @@ struct FlashCardsView: View {
         }
         .onChange(of: selectedLevel) {
             rebuildDeck(resetSession: true)
+        }
+        .onChange(of: mixedDeckLimitRaw) {
+            if selectedScope == .allMixed {
+                rebuildDeck(resetSession: true)
+            }
         }
         .onChange(of: isShuffled) {
             rebuildDeck(resetSession: true)
@@ -251,6 +266,10 @@ struct FlashCardsView: View {
                         ForEach(FlashLevel.allCases) { level in
                             let count = categoryLiterals.filter { $0.matchesLevel(level) }.count
                             levelChip(level: level, count: count)
+                        }
+
+                        if selectedScope == .allMixed && (studyMode == .quiz || studyMode == .slideShow) {
+                            mixedLimitMenu
                         }
                     }
                 }
@@ -389,6 +408,44 @@ struct FlashCardsView: View {
         .buttonStyle(.plain)
     }
 
+    private var mixedLimitMenu: some View {
+        Menu {
+            ForEach(FlashMixedDeckLimit.allCases) { option in
+                Button {
+                    mixedDeckLimitRaw = option.rawValue
+                } label: {
+                    if mixedDeckLimit == option {
+                        Label(option.menuLabel, systemImage: "checkmark")
+                    } else {
+                        Text(option.menuLabel)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(mixedDeckLimit.shortLabel)
+                    .font(.system(size: 11.5, weight: .medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+            }
+            .foregroundStyle(AppTheme.slateAccent)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(AppTheme.cardBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(AppTheme.subtleBorder, lineWidth: 1)
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .padding(.leading, 4)
+        .help("Session size for All Mixed (Smart Mix prioritizes weak and unseen signs)")
+    }
+
     private func levelChip(level: FlashLevel, count: Int) -> some View {
         let isSelected = selectedLevel == level
         return Button {
@@ -501,9 +558,16 @@ struct FlashCardsView: View {
                                     .controlSize(.small)
                                 }
                             } else {
-                                Text("Card \(currentIndex + 1) of \(deck.count)")
-                                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    Text("Card \(currentIndex + 1) of \(deck.count)")
+                                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                    if isMixedDeckCapped && deck.count == mixedDeckLimit.maxCards {
+                                        Text("· Smart Mix (\(filteredLiterals.count))")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(.secondary.opacity(0.85))
+                                    }
+                                }
                             }
 
                             Spacer()
@@ -907,7 +971,10 @@ struct FlashCardsView: View {
                     Button {
                         rebuildDeck(resetSession: true)
                     } label: {
-                        Label("Practice Full Deck Again", systemImage: "arrow.counterclockwise")
+                        Label(
+                            isMixedDeckCapped ? "New \(mixedDeckLimit.maxCards ?? deck.count)-Card Mix" : "Practice Full Deck Again",
+                            systemImage: "arrow.counterclockwise"
+                        )
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(AppTheme.prominentButtonTint)
@@ -995,9 +1062,16 @@ struct FlashCardsView: View {
                 ScrollView {
                     VStack(spacing: 18) {
                         HStack {
-                            Text("Slide \(currentIndex + 1) of \(deck.count)")
-                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                Text("Slide \(currentIndex + 1) of \(deck.count)")
+                                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                if isMixedDeckCapped {
+                                    Text("· Smart Mix (\(filteredLiterals.count))")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary.opacity(0.85))
+                                }
+                            }
 
                             Spacer()
 
@@ -1402,7 +1476,12 @@ struct FlashCardsView: View {
 
     private func rebuildDeck(resetSession: Bool) {
         let base = filteredLiterals
-        deck = isShuffled ? base.shuffled() : base
+        if selectedScope == .allMixed, let limit = mixedDeckLimit.maxCards, base.count > limit {
+            let picked = selectSmartMixedDeck(from: base, limit: limit)
+            deck = isShuffled ? picked.shuffled() : picked.sorted { $0.sortOrder < $1.sortOrder }
+        } else {
+            deck = isShuffled ? base.shuffled() : base
+        }
         currentIndex = 0
         slideRevealed = false
         if resetSession {
@@ -1422,6 +1501,73 @@ struct FlashCardsView: View {
             isSessionFinished = false
         }
         prepareQuizChoicesForCurrentCard()
+    }
+
+    private func selectSmartMixedDeck(from pool: [FlashLiteral], limit: Int) -> [FlashLiteral] {
+        guard limit > 0, pool.count > limit else { return pool }
+
+        var weakPool: [FlashLiteral] = []
+        var unseenPool: [FlashLiteral] = []
+        var masteredPool: [FlashLiteral] = []
+
+        for item in pool {
+            if item.totalAttempts > 0 && ((item.accuracy ?? 1.0) < 0.80 || item.wrongCount >= item.correctCount) {
+                weakPool.append(item)
+            } else if item.totalAttempts < 2 {
+                unseenPool.append(item)
+            } else {
+                masteredPool.append(item)
+            }
+        }
+
+        let orderedWeak = weakPool
+            .map { (item: $0, score: ($0.accuracy ?? 0.0) + Double.random(in: -0.08...0.08)) }
+            .sorted {
+                if $0.score != $1.score { return $0.score < $1.score }
+                return $0.item.lastPracticedAt < $1.item.lastPracticedAt
+            }
+            .map(\.item)
+
+        let zeroAttempt = unseenPool.filter { $0.totalAttempts == 0 }.shuffled()
+        let singleAttempt = unseenPool.filter { $0.totalAttempts > 0 }.shuffled()
+        let orderedUnseen = zeroAttempt + singleAttempt
+
+        let orderedMastered = masteredPool
+            .sorted { $0.lastPracticedAt < $1.lastPracticedAt }
+            .enumerated()
+            .map { idx, item in (item: item, score: Double(idx) + Double.random(in: 0...Double(max(1, masteredPool.count / 4)))) }
+            .sorted { $0.score < $1.score }
+            .map(\.item)
+
+        let weakQuota = Int((Double(limit) * 0.45).rounded())
+        let unseenQuota = Int((Double(limit) * 0.35).rounded())
+        let masteredQuota = max(0, limit - weakQuota - unseenQuota)
+
+        let weakTake = min(weakQuota, orderedWeak.count)
+        let unseenTake = min(unseenQuota, orderedUnseen.count)
+        let masteredTake = min(masteredQuota, orderedMastered.count)
+
+        var selected: [FlashLiteral] = []
+        selected.reserveCapacity(limit)
+        selected.append(contentsOf: orderedWeak.prefix(weakTake))
+        selected.append(contentsOf: orderedUnseen.prefix(unseenTake))
+        selected.append(contentsOf: orderedMastered.prefix(masteredTake))
+
+        if selected.count < limit {
+            var spillover: [FlashLiteral] = []
+            if weakTake < orderedWeak.count {
+                spillover.append(contentsOf: orderedWeak.dropFirst(weakTake))
+            }
+            if unseenTake < orderedUnseen.count {
+                spillover.append(contentsOf: orderedUnseen.dropFirst(unseenTake))
+            }
+            if masteredTake < orderedMastered.count {
+                spillover.append(contentsOf: orderedMastered.dropFirst(masteredTake))
+            }
+            selected.append(contentsOf: spillover.prefix(limit - selected.count))
+        }
+
+        return selected
     }
 
     private func prepareQuizChoicesForCurrentCard() {
