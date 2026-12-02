@@ -55,11 +55,14 @@ final class HieroDictStore: ObservableObject {
     @Published var selectedPharaoh: Pharaoh? = nil
     @Published var flashLiterals: [FlashLiteral] = []
     @Published var flashStreak: FlashStreakSummary = .empty
+    @Published var flashMonthCalendar: FlashMonthCalendar = .empty
 
     private var database: SQLiteDatabaseStore?
     private var entryById: [Int: HieroEntry] = [:]
     private var searchTask: Task<Void, Never>?
     private var menuBarSearchTask: Task<Void, Never>?
+    private var calendarYear: Int
+    private var calendarMonth: Int
 
     /// Delay before a typed query hits the database, so fast typing runs one search, not one per key.
     private static let searchDebounce: Duration = .milliseconds(120)
@@ -93,6 +96,9 @@ final class HieroDictStore: ObservableObject {
         let savedFont = UserDefaults.standard.string(forKey: "hieroFontChoice")
             .flatMap(HieroFontChoice.init(rawValue:)) ?? .uniHieroglyphica
         let savedColor = UserDefaults.standard.object(forKey: "useColorHieroglyphs") as? Bool ?? true
+        let nowComps = Calendar.current.dateComponents([.year, .month], from: Date())
+        self.calendarYear = nowComps.year ?? 2026
+        self.calendarMonth = nowComps.month ?? 1
         self.hieroFontChoice = savedFont
         self.useColorHieroglyphs = savedColor
         FontRegistrar.setFontChoice(savedFont)
@@ -110,6 +116,7 @@ final class HieroDictStore: ObservableObject {
         let cartoucheSignFrequencies: [CartoucheSignFrequency]
         let flashLiterals: [FlashLiteral]
         let flashStreak: FlashStreakSummary
+        let flashMonthCalendar: FlashMonthCalendar
     }
 
     /// Opens (and on first launch / upgrade, copies) the database and reads everything the UI
@@ -130,6 +137,10 @@ final class HieroDictStore: ObservableObject {
             return CartoucheSignFrequency(code: item.code, count: item.count, sign: resolvedSign)
         }
         ColorHieroglyphStore.shared.loadIfNeeded(signLookup: cache)
+        let now = Date()
+        let nowComps = Calendar.current.dateComponents([.year, .month], from: now)
+        let curYear = nowComps.year ?? 2026
+        let curMonth = nowComps.month ?? 1
         return InitialData(
             database: store,
             entries: entries,
@@ -140,7 +151,8 @@ final class HieroDictStore: ObservableObject {
             pharaohs: store.fetchAllPharaohsWithCartouches(),
             cartoucheSignFrequencies: frequencies,
             flashLiterals: store.fetchFlashLiterals(),
-            flashStreak: store.fetchFlashStreakSummary()
+            flashStreak: store.fetchFlashStreakSummary(now: now),
+            flashMonthCalendar: store.fetchFlashMonthCalendar(year: curYear, month: curMonth, now: now)
         )
     }
 
@@ -176,6 +188,9 @@ final class HieroDictStore: ObservableObject {
         }
         flashLiterals = data.flashLiterals
         flashStreak = data.flashStreak
+        flashMonthCalendar = data.flashMonthCalendar
+        calendarYear = data.flashMonthCalendar.year
+        calendarMonth = data.flashMonthCalendar.month
         if activeSignFilter != nil {
             refreshDictionaryEntries()
         } else {
@@ -315,13 +330,59 @@ final class HieroDictStore: ObservableObject {
 
     func refreshFlashStreak() {
         guard let database else { return }
-        flashStreak = database.fetchFlashStreakSummary()
+        let now = Date()
+        flashStreak = database.fetchFlashStreakSummary(now: now)
+        flashMonthCalendar = database.fetchFlashMonthCalendar(year: calendarYear, month: calendarMonth, now: now)
     }
 
-    func recordFlashAttempt(literalId: Int, isCorrect: Bool) {
-        let now = Date().timeIntervalSince1970
-        if let updated = database?.recordFlashAttempt(literalId: literalId, isCorrect: isCorrect, timestamp: now) {
-            flashStreak = updated
+    func setDailyFlashGoal(_ goal: Int) {
+        guard let database else { return }
+        let now = Date()
+        flashStreak = database.setDailyFlashGoal(goal, now: now)
+        flashMonthCalendar = database.fetchFlashMonthCalendar(year: calendarYear, month: calendarMonth, now: now)
+    }
+
+    func navigateFlashCalendar(byMonths delta: Int) {
+        guard let database else { return }
+        let now = Date()
+        let cal = Calendar.current
+        var comps = DateComponents()
+        comps.year = calendarYear
+        comps.month = calendarMonth
+        comps.day = 1
+        guard let base = cal.date(from: comps),
+              let shifted = cal.date(byAdding: .month, value: delta, to: base) else {
+            return
+        }
+        let nowComps = cal.dateComponents([.year, .month], from: now)
+        let targetComps = cal.dateComponents([.year, .month], from: shifted)
+        let maxY = nowComps.year ?? calendarYear
+        let maxM = nowComps.month ?? calendarMonth
+        let newY = targetComps.year ?? calendarYear
+        let newM = targetComps.month ?? calendarMonth
+        if newY > maxY || (newY == maxY && newM > maxM) {
+            calendarYear = maxY
+            calendarMonth = maxM
+        } else {
+            calendarYear = newY
+            calendarMonth = newM
+        }
+        flashMonthCalendar = database.fetchFlashMonthCalendar(year: calendarYear, month: calendarMonth, now: now)
+    }
+
+    @discardableResult
+    func recordFlashAttempt(literalId: Int, isCorrect: Bool) -> FlashAttemptOutcome {
+        let nowDate = Date()
+        let now = nowDate.timeIntervalSince1970
+        let outcome: FlashAttemptOutcome
+        if let result = database?.recordFlashAttempt(literalId: literalId, isCorrect: isCorrect, timestamp: now) {
+            outcome = result
+            flashStreak = result.summary
+            if let database {
+                flashMonthCalendar = database.fetchFlashMonthCalendar(year: calendarYear, month: calendarMonth, now: nowDate)
+            }
+        } else {
+            outcome = .empty
         }
         if let idx = flashLiterals.firstIndex(where: { $0.id == literalId }) {
             if isCorrect {
@@ -331,11 +392,16 @@ final class HieroDictStore: ObservableObject {
             }
             flashLiterals[idx].lastPracticedAt = now
         }
+        return outcome
     }
 
     func resetFlashStats(category: LiteralCategory?) {
+        let now = Date()
         if let updated = database?.resetFlashStats(category: category) {
             flashStreak = updated
+            if let database {
+                flashMonthCalendar = database.fetchFlashMonthCalendar(year: calendarYear, month: calendarMonth, now: now)
+            }
         }
         for idx in flashLiterals.indices {
             if category == nil || flashLiterals[idx].category == category {

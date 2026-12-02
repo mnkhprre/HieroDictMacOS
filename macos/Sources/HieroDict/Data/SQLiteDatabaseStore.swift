@@ -84,8 +84,8 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
         let favorites: [(id: Int64, mdc: String, translitRaw: String)]
         let stacks: [(title: String, mdc: String, direction: String, frameMode: String, createdAt: Double)]
         let flashStats: [(literalId: Int64, correctCount: Int32, wrongCount: Int32, lastPracticedAt: Double)]
-        let flashActivityDays: [(dayKey: String, attempts: Int32, correctCount: Int32)]
-        let flashStreakMeta: (currentAnswerStreak: Int32, bestAnswerStreak: Int32, bestDayStreak: Int32)?
+        let flashActivityDays: [(dayKey: String, attempts: Int32, correctCount: Int32, xpEarned: Int32, goalTarget: Int32, goalMet: Int32)]
+        let flashStreakMeta: (currentAnswerStreak: Int32, bestAnswerStreak: Int32, bestDayStreak: Int32, dailyGoal: Int32, totalXp: Int32)?
 
         static let empty = UserDataSnapshot(
             favorites: [],
@@ -143,29 +143,62 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
         }
         sqlite3_finalize(flashStmt)
 
-        var flashActivityDays: [(dayKey: String, attempts: Int32, correctCount: Int32)] = []
+        var flashActivityDays: [(dayKey: String, attempts: Int32, correctCount: Int32, xpEarned: Int32, goalTarget: Int32, goalMet: Int32)] = []
         var dayStmt: OpaquePointer?
-        if sqlite3_prepare_v2(handle, "SELECT dayKey, attempts, correctCount FROM flash_activity_days", -1, &dayStmt, nil) == SQLITE_OK {
+        if sqlite3_prepare_v2(handle, "SELECT dayKey, attempts, correctCount, xpEarned, goalTarget, goalMet FROM flash_activity_days", -1, &dayStmt, nil) == SQLITE_OK {
             while sqlite3_step(dayStmt) == SQLITE_ROW {
                 let dayKey = sqlite3_column_text(dayStmt, 0).map { String(cString: $0) } ?? ""
                 let attempts = sqlite3_column_int(dayStmt, 1)
                 let correct = sqlite3_column_int(dayStmt, 2)
+                let xp = sqlite3_column_int(dayStmt, 3)
+                let goalTarget = sqlite3_column_int(dayStmt, 4)
+                let goalMet = sqlite3_column_int(dayStmt, 5)
                 if !dayKey.isEmpty {
-                    flashActivityDays.append((dayKey, attempts, correct))
+                    flashActivityDays.append((dayKey, attempts, correct, xp, goalTarget, goalMet))
+                }
+            }
+        } else {
+            sqlite3_finalize(dayStmt)
+            dayStmt = nil
+            if sqlite3_prepare_v2(handle, "SELECT dayKey, attempts, correctCount FROM flash_activity_days", -1, &dayStmt, nil) == SQLITE_OK {
+                let defGoal = Int32(FlashStreakSummary.defaultDailyGoal)
+                while sqlite3_step(dayStmt) == SQLITE_ROW {
+                    let dayKey = sqlite3_column_text(dayStmt, 0).map { String(cString: $0) } ?? ""
+                    let attempts = sqlite3_column_int(dayStmt, 1)
+                    let correct = sqlite3_column_int(dayStmt, 2)
+                    if !dayKey.isEmpty {
+                        flashActivityDays.append((dayKey, attempts, correct, correct * 10, defGoal, attempts >= defGoal ? 1 : 0))
+                    }
                 }
             }
         }
         sqlite3_finalize(dayStmt)
 
-        var flashStreakMeta: (currentAnswerStreak: Int32, bestAnswerStreak: Int32, bestDayStreak: Int32)? = nil
+        var flashStreakMeta: (currentAnswerStreak: Int32, bestAnswerStreak: Int32, bestDayStreak: Int32, dailyGoal: Int32, totalXp: Int32)? = nil
         var metaStmt: OpaquePointer?
-        if sqlite3_prepare_v2(handle, "SELECT currentAnswerStreak, bestAnswerStreak, bestDayStreak FROM flash_streak_meta WHERE id = 1", -1, &metaStmt, nil) == SQLITE_OK {
+        if sqlite3_prepare_v2(handle, "SELECT currentAnswerStreak, bestAnswerStreak, bestDayStreak, dailyGoal, totalXp FROM flash_streak_meta WHERE id = 1", -1, &metaStmt, nil) == SQLITE_OK {
             if sqlite3_step(metaStmt) == SQLITE_ROW {
                 flashStreakMeta = (
                     sqlite3_column_int(metaStmt, 0),
                     sqlite3_column_int(metaStmt, 1),
-                    sqlite3_column_int(metaStmt, 2)
+                    sqlite3_column_int(metaStmt, 2),
+                    max(1, sqlite3_column_int(metaStmt, 3)),
+                    max(0, sqlite3_column_int(metaStmt, 4))
                 )
+            }
+        } else {
+            sqlite3_finalize(metaStmt)
+            metaStmt = nil
+            if sqlite3_prepare_v2(handle, "SELECT currentAnswerStreak, bestAnswerStreak, bestDayStreak FROM flash_streak_meta WHERE id = 1", -1, &metaStmt, nil) == SQLITE_OK {
+                if sqlite3_step(metaStmt) == SQLITE_ROW {
+                    flashStreakMeta = (
+                        sqlite3_column_int(metaStmt, 0),
+                        sqlite3_column_int(metaStmt, 1),
+                        sqlite3_column_int(metaStmt, 2),
+                        Int32(FlashStreakSummary.defaultDailyGoal),
+                        0
+                    )
+                }
             }
         }
         sqlite3_finalize(metaStmt)
@@ -266,27 +299,37 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
             CREATE TABLE IF NOT EXISTS flash_activity_days (
                 dayKey TEXT PRIMARY KEY,
                 attempts INTEGER NOT NULL DEFAULT 0,
-                correctCount INTEGER NOT NULL DEFAULT 0
+                correctCount INTEGER NOT NULL DEFAULT 0,
+                xpEarned INTEGER NOT NULL DEFAULT 0,
+                goalTarget INTEGER NOT NULL DEFAULT 20,
+                goalMet INTEGER NOT NULL DEFAULT 0
             )
             """)
-            && run("INSERT OR REPLACE INTO flash_activity_days (dayKey, attempts, correctCount) VALUES (?, ?, ?)", rows: flashActivityDays.count) { stmt, i in
+            && run("INSERT OR REPLACE INTO flash_activity_days (dayKey, attempts, correctCount, xpEarned, goalTarget, goalMet) VALUES (?, ?, ?, ?, ?, ?)", rows: flashActivityDays.count) { stmt, i in
                 sqlite3_bind_text(stmt, 1, flashActivityDays[i].dayKey, -1, transient)
                 sqlite3_bind_int(stmt, 2, flashActivityDays[i].attempts)
                 sqlite3_bind_int(stmt, 3, flashActivityDays[i].correctCount)
+                sqlite3_bind_int(stmt, 4, flashActivityDays[i].xpEarned)
+                sqlite3_bind_int(stmt, 5, flashActivityDays[i].goalTarget)
+                sqlite3_bind_int(stmt, 6, flashActivityDays[i].goalMet)
             }
             && exec("""
             CREATE TABLE IF NOT EXISTS flash_streak_meta (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 currentAnswerStreak INTEGER NOT NULL DEFAULT 0,
                 bestAnswerStreak INTEGER NOT NULL DEFAULT 0,
-                bestDayStreak INTEGER NOT NULL DEFAULT 0
+                bestDayStreak INTEGER NOT NULL DEFAULT 0,
+                dailyGoal INTEGER NOT NULL DEFAULT 20,
+                totalXp INTEGER NOT NULL DEFAULT 0
             )
             """)
-            && (flashStreakMeta == nil || run("INSERT OR REPLACE INTO flash_streak_meta (id, currentAnswerStreak, bestAnswerStreak, bestDayStreak) VALUES (1, ?, ?, ?)", rows: 1) { stmt, _ in
+            && (flashStreakMeta == nil || run("INSERT OR REPLACE INTO flash_streak_meta (id, currentAnswerStreak, bestAnswerStreak, bestDayStreak, dailyGoal, totalXp) VALUES (1, ?, ?, ?, ?, ?)", rows: 1) { stmt, _ in
                 if let meta = flashStreakMeta {
                     sqlite3_bind_int(stmt, 1, meta.currentAnswerStreak)
                     sqlite3_bind_int(stmt, 2, meta.bestAnswerStreak)
                     sqlite3_bind_int(stmt, 3, meta.bestDayStreak)
+                    sqlite3_bind_int(stmt, 4, meta.dailyGoal)
+                    sqlite3_bind_int(stmt, 5, meta.totalXp)
                 }
             })
 
@@ -903,7 +946,23 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
         }
     }
 
-    func recordFlashAttempt(literalId: Int, isCorrect: Bool, timestamp: Double) -> FlashStreakSummary {
+    private struct FlashMetaRow {
+        let currentAnswerStreak: Int
+        let bestAnswerStreak: Int
+        let bestDayStreak: Int
+        let dailyGoal: Int
+        let totalXp: Int
+    }
+
+    private struct FlashDayRow {
+        let attempts: Int
+        let correctCount: Int
+        let xpEarned: Int
+        let goalTarget: Int
+        let goalMet: Bool
+    }
+
+    func recordFlashAttempt(literalId: Int, isCorrect: Bool, timestamp: Double) -> FlashAttemptOutcome {
         queue.sync {
             guard let db else { return .empty }
             let sql = """
@@ -929,52 +988,143 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
             }
             sqlite3_finalize(stmt)
 
+            let currentMeta = readFlashStreakMetaLocked(db: db)
+            let dailyGoal = max(1, currentMeta.dailyGoal)
+            let nextAnswer = isCorrect ? (currentMeta.currentAnswerStreak + 1) : 0
+            let nextBestAnswer = max(currentMeta.bestAnswerStreak, nextAnswer)
+
+            let baseXp = isCorrect ? 10 : 0
+            let comboBonusXp: Int = {
+                guard isCorrect else { return 0 }
+                if nextAnswer >= 10 { return 15 }
+                if nextAnswer >= 5 { return 10 }
+                if nextAnswer >= 3 { return 5 }
+                return 0
+            }()
+
             let eventDate = Date(timeIntervalSince1970: timestamp)
             let dayKey = Self.dayKey(for: eventDate)
+            let existingToday = readDayActivityLocked(db: db, dayKey: dayKey, fallbackGoal: dailyGoal)
+            let newAttempts = existingToday.attempts + 1
+            let newCorrect = existingToday.correctCount + (isCorrect ? 1 : 0)
+            let wasGoalMet = existingToday.goalMet || existingToday.attempts >= dailyGoal
+            let nowGoalMet = wasGoalMet || newAttempts >= dailyGoal
+            let justCompletedDailyGoal = !wasGoalMet && nowGoalMet
+            let dailyGoalBonusXp = justCompletedDailyGoal ? 25 : 0
+            let xpGained = baseXp + comboBonusXp + dailyGoalBonusXp
+            let newDayXp = existingToday.xpEarned + xpGained
+
             let daySQL = """
-            INSERT INTO flash_activity_days (dayKey, attempts, correctCount)
-            VALUES (?, 1, ?)
-            ON CONFLICT(dayKey) DO UPDATE SET
-                attempts = attempts + 1,
-                correctCount = correctCount + ?
+            INSERT OR REPLACE INTO flash_activity_days (dayKey, attempts, correctCount, xpEarned, goalTarget, goalMet)
+            VALUES (?, ?, ?, ?, ?, ?)
             """
             var dayStmt: OpaquePointer?
             if sqlite3_prepare_v2(db, daySQL, -1, &dayStmt, nil) == SQLITE_OK {
                 sqlite3_bind_text(dayStmt, 1, dayKey, -1, transientDestructor)
-                sqlite3_bind_int(dayStmt, 2, cInc)
-                sqlite3_bind_int(dayStmt, 3, cInc)
+                sqlite3_bind_int(dayStmt, 2, Int32(newAttempts))
+                sqlite3_bind_int(dayStmt, 3, Int32(newCorrect))
+                sqlite3_bind_int(dayStmt, 4, Int32(newDayXp))
+                sqlite3_bind_int(dayStmt, 5, Int32(dailyGoal))
+                sqlite3_bind_int(dayStmt, 6, nowGoalMet ? 1 : 0)
                 sqlite3_step(dayStmt)
             }
             sqlite3_finalize(dayStmt)
 
-            let currentMeta = readFlashStreakMetaLocked(db: db)
-            let nextAnswer = isCorrect ? (currentMeta.currentAnswerStreak + 1) : 0
-            let nextBestAnswer = max(currentMeta.bestAnswerStreak, nextAnswer)
-
+            let nextTotalXp = currentMeta.totalXp + xpGained
             let provisional = computeStreakSummaryLocked(
                 db: db,
                 now: eventDate,
-                metaOverride: (nextAnswer, nextBestAnswer, currentMeta.bestDayStreak)
+                metaOverride: FlashMetaRow(
+                    currentAnswerStreak: nextAnswer,
+                    bestAnswerStreak: nextBestAnswer,
+                    bestDayStreak: currentMeta.bestDayStreak,
+                    dailyGoal: dailyGoal,
+                    totalXp: nextTotalXp
+                )
             )
             let nextBestDay = max(currentMeta.bestDayStreak, provisional.bestDayStreak)
             saveFlashStreakMetaLocked(
                 db: db,
-                currentAnswerStreak: nextAnswer,
-                bestAnswerStreak: nextBestAnswer,
-                bestDayStreak: nextBestDay
+                meta: FlashMetaRow(
+                    currentAnswerStreak: nextAnswer,
+                    bestAnswerStreak: nextBestAnswer,
+                    bestDayStreak: nextBestDay,
+                    dailyGoal: dailyGoal,
+                    totalXp: nextTotalXp
+                )
             )
 
-            return FlashStreakSummary(
+            let summary = FlashStreakSummary(
                 currentDayStreak: provisional.currentDayStreak,
                 bestDayStreak: nextBestDay,
+                dailyGoal: dailyGoal,
+                goalCompletedToday: provisional.goalCompletedToday,
                 practicedToday: provisional.practicedToday,
                 todayAttempts: provisional.todayAttempts,
                 todayCorrect: provisional.todayCorrect,
+                todayXp: provisional.todayXp,
+                totalXp: nextTotalXp,
                 currentAnswerStreak: nextAnswer,
                 bestAnswerStreak: nextBestAnswer,
+                totalGoalDays: provisional.totalGoalDays,
                 totalActiveDays: provisional.totalActiveDays,
                 recentDays: provisional.recentDays
             )
+            return FlashAttemptOutcome(
+                summary: summary,
+                xpGained: xpGained,
+                comboBonusXp: comboBonusXp,
+                dailyGoalBonusXp: dailyGoalBonusXp,
+                justCompletedDailyGoal: justCompletedDailyGoal
+            )
+        }
+    }
+
+    func setDailyFlashGoal(_ goal: Int, now: Date = Date()) -> FlashStreakSummary {
+        queue.sync {
+            guard let db else { return .empty }
+            let sanitized = max(1, goal)
+            let currentMeta = readFlashStreakMetaLocked(db: db)
+            let todayKey = Self.dayKey(for: now)
+            let todayRow = readDayActivityLocked(db: db, dayKey: todayKey, fallbackGoal: sanitized)
+
+            if todayRow.attempts > 0 {
+                let nowGoalMet = todayRow.attempts >= sanitized
+                let updateSQL = """
+                UPDATE flash_activity_days
+                SET goalTarget = ?, goalMet = ?
+                WHERE dayKey = ?
+                """
+                var stmt: OpaquePointer?
+                if sqlite3_prepare_v2(db, updateSQL, -1, &stmt, nil) == SQLITE_OK {
+                    sqlite3_bind_int(stmt, 1, Int32(sanitized))
+                    sqlite3_bind_int(stmt, 2, nowGoalMet ? 1 : 0)
+                    sqlite3_bind_text(stmt, 3, todayKey, -1, transientDestructor)
+                    sqlite3_step(stmt)
+                }
+                sqlite3_finalize(stmt)
+            }
+
+            let updatedMeta = FlashMetaRow(
+                currentAnswerStreak: currentMeta.currentAnswerStreak,
+                bestAnswerStreak: currentMeta.bestAnswerStreak,
+                bestDayStreak: currentMeta.bestDayStreak,
+                dailyGoal: sanitized,
+                totalXp: currentMeta.totalXp
+            )
+            let provisional = computeStreakSummaryLocked(db: db, now: now, metaOverride: updatedMeta)
+            let finalBestDay = max(currentMeta.bestDayStreak, provisional.bestDayStreak)
+            saveFlashStreakMetaLocked(
+                db: db,
+                meta: FlashMetaRow(
+                    currentAnswerStreak: updatedMeta.currentAnswerStreak,
+                    bestAnswerStreak: updatedMeta.bestAnswerStreak,
+                    bestDayStreak: finalBestDay,
+                    dailyGoal: sanitized,
+                    totalXp: currentMeta.totalXp
+                )
+            )
+            return computeStreakSummaryLocked(db: db, now: now, metaOverride: nil)
         }
     }
 
@@ -982,6 +1132,126 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
         queue.sync {
             guard let db else { return .empty }
             return computeStreakSummaryLocked(db: db, now: now, metaOverride: nil)
+        }
+    }
+
+    func fetchFlashMonthCalendar(year: Int, month: Int, now: Date = Date()) -> FlashMonthCalendar {
+        queue.sync {
+            guard let db else { return .empty }
+            let meta = readFlashStreakMetaLocked(db: db)
+            let dailyGoal = max(1, meta.dailyGoal)
+            let daysMap = readAllDayActivitiesLocked(db: db, fallbackGoal: dailyGoal)
+
+            var calendar = Calendar.current
+            calendar.firstWeekday = 2
+
+            let todayStart = calendar.startOfDay(for: now)
+            let todayKey = Self.dayKey(for: todayStart, calendar: calendar)
+            let todayComps = calendar.dateComponents([.year, .month], from: todayStart)
+            let curYear = todayComps.year ?? year
+            let curMonth = todayComps.month ?? month
+
+            var monthComps = DateComponents()
+            monthComps.year = year
+            monthComps.month = month
+            monthComps.day = 1
+            guard let firstOfMonth = calendar.date(from: monthComps),
+                  let dayRange = calendar.range(of: .day, in: .month, for: firstOfMonth) else {
+                return .empty
+            }
+
+            let formatter = DateFormatter()
+            formatter.calendar = calendar
+            formatter.locale = Locale.current
+            formatter.dateFormat = "LLLL yyyy"
+            let title = formatter.string(from: firstOfMonth).capitalized
+
+            let firstWeekdayNum = calendar.component(.weekday, from: firstOfMonth)
+            let leadingEmpty = (firstWeekdayNum + 5) % 7
+            let totalDays = dayRange.count
+            let totalCells = ((leadingEmpty + totalDays + 6) / 7) * 7
+
+            var cells: [FlashCalendarDay] = []
+            cells.reserveCapacity(totalCells)
+
+            var goalMetDays = 0
+            var practicedDays = 0
+            var totalAttempts = 0
+            var totalXp = 0
+
+            for index in 0..<totalCells {
+                let dayOffset = index - leadingEmpty
+                if dayOffset < 0 || dayOffset >= totalDays {
+                    cells.append(
+                        FlashCalendarDay(
+                            id: "pad-\(year)-\(month)-\(index)",
+                            dayKey: "",
+                            dayNumber: 0,
+                            isInMonth: false,
+                            isToday: false,
+                            isFuture: false,
+                            attempts: 0,
+                            correctCount: 0,
+                            xpEarned: 0,
+                            goalTarget: dailyGoal,
+                            goalMet: false
+                        )
+                    )
+                    continue
+                }
+
+                let dayNum = dayOffset + 1
+                var dc = DateComponents()
+                dc.year = year
+                dc.month = month
+                dc.day = dayNum
+                let cellDate = calendar.date(from: dc) ?? firstOfMonth
+                let key = Self.dayKey(for: cellDate, calendar: calendar)
+                let isToday = (key == todayKey)
+                let isFuture = cellDate > todayStart
+                let row = daysMap[key]
+                let attempts = row?.attempts ?? 0
+                let correct = row?.correctCount ?? 0
+                let xp = row?.xpEarned ?? 0
+                let target = isToday ? dailyGoal : (row?.goalTarget ?? dailyGoal)
+                let met = isToday
+                    ? (attempts >= dailyGoal)
+                    : ((row?.goalMet ?? false) || (attempts > 0 && attempts >= target))
+
+                if met { goalMetDays += 1 }
+                if attempts > 0 { practicedDays += 1 }
+                totalAttempts += attempts
+                totalXp += xp
+
+                cells.append(
+                    FlashCalendarDay(
+                        id: key,
+                        dayKey: key,
+                        dayNumber: dayNum,
+                        isInMonth: true,
+                        isToday: isToday,
+                        isFuture: isFuture,
+                        attempts: attempts,
+                        correctCount: correct,
+                        xpEarned: xp,
+                        goalTarget: target,
+                        goalMet: met
+                    )
+                )
+            }
+
+            let canForward = (year < curYear) || (year == curYear && month < curMonth)
+            return FlashMonthCalendar(
+                year: year,
+                month: month,
+                title: title,
+                days: cells,
+                goalMetDays: goalMetDays,
+                practicedDays: practicedDays,
+                totalAttempts: totalAttempts,
+                totalXp: totalXp,
+                canNavigateForward: canForward
+            )
         }
     }
 
@@ -997,78 +1267,155 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
                     sqlite3_step(stmt)
                 }
             } else {
+                let currentGoal = max(1, readFlashStreakMetaLocked(db: db).dailyGoal)
                 sqlite3_exec(db, "DELETE FROM flash_stats", nil, nil, nil)
                 sqlite3_exec(db, "DELETE FROM flash_activity_days", nil, nil, nil)
-                sqlite3_exec(db, "DELETE FROM flash_streak_meta", nil, nil, nil)
+                saveFlashStreakMetaLocked(
+                    db: db,
+                    meta: FlashMetaRow(
+                        currentAnswerStreak: 0,
+                        bestAnswerStreak: 0,
+                        bestDayStreak: 0,
+                        dailyGoal: currentGoal,
+                        totalXp: 0
+                    )
+                )
             }
             return computeStreakSummaryLocked(db: db, now: Date(), metaOverride: nil)
         }
     }
 
-    private func readFlashStreakMetaLocked(db: OpaquePointer) -> (currentAnswerStreak: Int, bestAnswerStreak: Int, bestDayStreak: Int) {
+    private func readDayActivityLocked(db: OpaquePointer, dayKey: String, fallbackGoal: Int) -> FlashDayRow {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, "SELECT currentAnswerStreak, bestAnswerStreak, bestDayStreak FROM flash_streak_meta WHERE id = 1", -1, &stmt, nil) == SQLITE_OK,
-              sqlite3_step(stmt) == SQLITE_ROW else {
-            return (0, 0, 0)
+        guard sqlite3_prepare_v2(
+            db,
+            "SELECT attempts, correctCount, xpEarned, goalTarget, goalMet FROM flash_activity_days WHERE dayKey = ?",
+            -1,
+            &stmt,
+            nil
+        ) == SQLITE_OK else {
+            return FlashDayRow(attempts: 0, correctCount: 0, xpEarned: 0, goalTarget: fallbackGoal, goalMet: false)
         }
-        return (
-            Int(sqlite3_column_int(stmt, 0)),
-            Int(sqlite3_column_int(stmt, 1)),
-            Int(sqlite3_column_int(stmt, 2))
+        sqlite3_bind_text(stmt, 1, dayKey, -1, transientDestructor)
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            return FlashDayRow(attempts: 0, correctCount: 0, xpEarned: 0, goalTarget: fallbackGoal, goalMet: false)
+        }
+        let attempts = Int(sqlite3_column_int(stmt, 0))
+        let correct = Int(sqlite3_column_int(stmt, 1))
+        let xp = Int(sqlite3_column_int(stmt, 2))
+        let target = max(1, Int(sqlite3_column_int(stmt, 3)))
+        let met = sqlite3_column_int(stmt, 4) != 0
+        return FlashDayRow(attempts: attempts, correctCount: correct, xpEarned: xp, goalTarget: target, goalMet: met)
+    }
+
+    private func readAllDayActivitiesLocked(db: OpaquePointer, fallbackGoal: Int) -> [String: FlashDayRow] {
+        var map: [String: FlashDayRow] = [:]
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        if sqlite3_prepare_v2(
+            db,
+            "SELECT dayKey, attempts, correctCount, xpEarned, goalTarget, goalMet FROM flash_activity_days",
+            -1,
+            &stmt,
+            nil
+        ) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let key = columnString(stmt, 0)
+                let attempts = Int(sqlite3_column_int(stmt, 1))
+                let correct = Int(sqlite3_column_int(stmt, 2))
+                let xp = Int(sqlite3_column_int(stmt, 3))
+                let rawTarget = Int(sqlite3_column_int(stmt, 4))
+                let target = rawTarget > 0 ? rawTarget : fallbackGoal
+                let met = sqlite3_column_int(stmt, 5) != 0
+                if !key.isEmpty && attempts > 0 {
+                    map[key] = FlashDayRow(
+                        attempts: attempts,
+                        correctCount: correct,
+                        xpEarned: xp,
+                        goalTarget: target,
+                        goalMet: met
+                    )
+                }
+            }
+        }
+        return map
+    }
+
+    private func readFlashStreakMetaLocked(db: OpaquePointer) -> FlashMetaRow {
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(
+            db,
+            "SELECT currentAnswerStreak, bestAnswerStreak, bestDayStreak, dailyGoal, totalXp FROM flash_streak_meta WHERE id = 1",
+            -1,
+            &stmt,
+            nil
+        ) == SQLITE_OK,
+              sqlite3_step(stmt) == SQLITE_ROW else {
+            return FlashMetaRow(
+                currentAnswerStreak: 0,
+                bestAnswerStreak: 0,
+                bestDayStreak: 0,
+                dailyGoal: FlashStreakSummary.defaultDailyGoal,
+                totalXp: 0
+            )
+        }
+        let goal = Int(sqlite3_column_int(stmt, 3))
+        return FlashMetaRow(
+            currentAnswerStreak: Int(sqlite3_column_int(stmt, 0)),
+            bestAnswerStreak: Int(sqlite3_column_int(stmt, 1)),
+            bestDayStreak: Int(sqlite3_column_int(stmt, 2)),
+            dailyGoal: goal > 0 ? goal : FlashStreakSummary.defaultDailyGoal,
+            totalXp: max(0, Int(sqlite3_column_int(stmt, 4)))
         )
     }
 
-    private func saveFlashStreakMetaLocked(
-        db: OpaquePointer,
-        currentAnswerStreak: Int,
-        bestAnswerStreak: Int,
-        bestDayStreak: Int
-    ) {
+    private func saveFlashStreakMetaLocked(db: OpaquePointer, meta: FlashMetaRow) {
         let sql = """
-        INSERT OR REPLACE INTO flash_streak_meta (id, currentAnswerStreak, bestAnswerStreak, bestDayStreak)
-        VALUES (1, ?, ?, ?)
+        INSERT OR REPLACE INTO flash_streak_meta (id, currentAnswerStreak, bestAnswerStreak, bestDayStreak, dailyGoal, totalXp)
+        VALUES (1, ?, ?, ?, ?, ?)
         """
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_bind_int(stmt, 1, Int32(currentAnswerStreak))
-        sqlite3_bind_int(stmt, 2, Int32(bestAnswerStreak))
-        sqlite3_bind_int(stmt, 3, Int32(bestDayStreak))
+        sqlite3_bind_int(stmt, 1, Int32(meta.currentAnswerStreak))
+        sqlite3_bind_int(stmt, 2, Int32(meta.bestAnswerStreak))
+        sqlite3_bind_int(stmt, 3, Int32(meta.bestDayStreak))
+        sqlite3_bind_int(stmt, 4, Int32(max(1, meta.dailyGoal)))
+        sqlite3_bind_int(stmt, 5, Int32(max(0, meta.totalXp)))
         sqlite3_step(stmt)
     }
 
     private func computeStreakSummaryLocked(
         db: OpaquePointer,
         now: Date,
-        metaOverride: (currentAnswerStreak: Int, bestAnswerStreak: Int, bestDayStreak: Int)?
+        metaOverride: FlashMetaRow?
     ) -> FlashStreakSummary {
         let calendar = Calendar.current
         let todayStart = calendar.startOfDay(for: now)
         let todayKey = Self.dayKey(for: todayStart, calendar: calendar)
+        let meta = metaOverride ?? readFlashStreakMetaLocked(db: db)
+        let dailyGoal = max(1, meta.dailyGoal)
+        let daysMap = readAllDayActivitiesLocked(db: db, fallbackGoal: dailyGoal)
 
-        var daysMap: [String: (attempts: Int, correctCount: Int)] = [:]
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "SELECT dayKey, attempts, correctCount FROM flash_activity_days", -1, &stmt, nil) == SQLITE_OK {
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                let key = columnString(stmt, 0)
-                let attempts = Int(sqlite3_column_int(stmt, 1))
-                let correct = Int(sqlite3_column_int(stmt, 2))
-                if !key.isEmpty && attempts > 0 {
-                    daysMap[key] = (attempts, correct)
-                }
+        func isGoalMetForKey(_ key: String) -> Bool {
+            guard let row = daysMap[key] else { return false }
+            if key == todayKey {
+                return row.attempts >= dailyGoal
             }
+            return row.goalMet || row.attempts >= row.goalTarget
         }
-        sqlite3_finalize(stmt)
 
         let todayStats = daysMap[todayKey]
         let practicedToday = (todayStats?.attempts ?? 0) > 0
+        let goalCompletedToday = isGoalMetForKey(todayKey)
 
         var currentDayStreak = 0
-        var cursor: Date? = practicedToday ? todayStart : calendar.date(byAdding: .day, value: -1, to: todayStart)
+        var cursor: Date? = goalCompletedToday ? todayStart : calendar.date(byAdding: .day, value: -1, to: todayStart)
         while let date = cursor {
             let key = Self.dayKey(for: date, calendar: calendar)
-            if (daysMap[key]?.attempts ?? 0) > 0 {
+            if isGoalMetForKey(key) {
                 currentDayStreak += 1
                 cursor = calendar.date(byAdding: .day, value: -1, to: date)
             } else {
@@ -1076,14 +1423,15 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
             }
         }
 
-        let sortedActiveDates = daysMap.keys
+        let goalMetKeys = daysMap.keys.filter { isGoalMetForKey($0) }
+        let sortedGoalDates = goalMetKeys
             .compactMap { Self.date(fromDayKey: $0, calendar: calendar) }
             .sorted()
 
         var longestRun = 0
         var activeRun = 0
         var previousDate: Date? = nil
-        for date in sortedActiveDates {
+        for date in sortedGoalDates {
             if let prev = previousDate,
                let expectedNext = calendar.date(byAdding: .day, value: 1, to: prev),
                calendar.isDate(expectedNext, inSameDayAs: date) {
@@ -1097,7 +1445,6 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
             previousDate = date
         }
 
-        let meta = metaOverride ?? readFlashStreakMetaLocked(db: db)
         let bestDayStreak = max(meta.bestDayStreak, longestRun, currentDayStreak)
 
         let symbols = calendar.shortWeekdaySymbols
@@ -1109,26 +1456,38 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
                 let wd = calendar.component(.weekday, from: dayDate)
                 let label = (wd >= 1 && wd <= symbols.count) ? symbols[wd - 1] : ""
                 let stats = daysMap[key]
+                let isToday = (offset == 0)
                 recentDays.append(
                     FlashDayActivity(
                         dayKey: key,
                         weekdayLabel: label,
                         attempts: stats?.attempts ?? 0,
                         correctCount: stats?.correctCount ?? 0,
-                        isToday: offset == 0
+                        xpEarned: stats?.xpEarned ?? 0,
+                        goalTarget: isToday ? dailyGoal : (stats?.goalTarget ?? dailyGoal),
+                        goalMet: isGoalMetForKey(key),
+                        isToday: isToday
                     )
                 )
             }
         }
 
+        let summedDayXp = daysMap.values.reduce(0) { $0 + $1.xpEarned }
+        let resolvedTotalXp = max(meta.totalXp, summedDayXp)
+
         return FlashStreakSummary(
             currentDayStreak: currentDayStreak,
             bestDayStreak: bestDayStreak,
+            dailyGoal: dailyGoal,
+            goalCompletedToday: goalCompletedToday,
             practicedToday: practicedToday,
             todayAttempts: todayStats?.attempts ?? 0,
             todayCorrect: todayStats?.correctCount ?? 0,
+            todayXp: todayStats?.xpEarned ?? 0,
+            totalXp: resolvedTotalXp,
             currentAnswerStreak: meta.currentAnswerStreak,
             bestAnswerStreak: meta.bestAnswerStreak,
+            totalGoalDays: goalMetKeys.count,
             totalActiveDays: daysMap.count,
             recentDays: recentDays
         )
@@ -1182,13 +1541,33 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
         sqlite3_exec(db, sql, nil, nil, nil)
     }
 
+    private func ensureColumn(db: OpaquePointer, table: String, column: String, definition: String) {
+        var stmt: OpaquePointer?
+        var exists = false
+        if sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if columnString(stmt, 1) == column {
+                    exists = true
+                    break
+                }
+            }
+        }
+        sqlite3_finalize(stmt)
+        if !exists {
+            sqlite3_exec(db, "ALTER TABLE \(table) ADD COLUMN \(column) \(definition)", nil, nil, nil)
+        }
+    }
+
     private func ensureFlashStreakTables() {
         guard let db else { return }
         let daysSQL = """
         CREATE TABLE IF NOT EXISTS flash_activity_days (
             dayKey TEXT PRIMARY KEY,
             attempts INTEGER NOT NULL DEFAULT 0,
-            correctCount INTEGER NOT NULL DEFAULT 0
+            correctCount INTEGER NOT NULL DEFAULT 0,
+            xpEarned INTEGER NOT NULL DEFAULT 0,
+            goalTarget INTEGER NOT NULL DEFAULT 20,
+            goalMet INTEGER NOT NULL DEFAULT 0
         )
         """
         let metaSQL = """
@@ -1196,11 +1575,34 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
             id INTEGER PRIMARY KEY CHECK (id = 1),
             currentAnswerStreak INTEGER NOT NULL DEFAULT 0,
             bestAnswerStreak INTEGER NOT NULL DEFAULT 0,
-            bestDayStreak INTEGER NOT NULL DEFAULT 0
+            bestDayStreak INTEGER NOT NULL DEFAULT 0,
+            dailyGoal INTEGER NOT NULL DEFAULT 20,
+            totalXp INTEGER NOT NULL DEFAULT 0
         )
         """
         sqlite3_exec(db, daysSQL, nil, nil, nil)
         sqlite3_exec(db, metaSQL, nil, nil, nil)
+
+        ensureColumn(db: db, table: "flash_activity_days", column: "xpEarned", definition: "INTEGER NOT NULL DEFAULT 0")
+        ensureColumn(db: db, table: "flash_activity_days", column: "goalTarget", definition: "INTEGER NOT NULL DEFAULT 20")
+        ensureColumn(db: db, table: "flash_activity_days", column: "goalMet", definition: "INTEGER NOT NULL DEFAULT 0")
+        ensureColumn(db: db, table: "flash_streak_meta", column: "dailyGoal", definition: "INTEGER NOT NULL DEFAULT 20")
+        ensureColumn(db: db, table: "flash_streak_meta", column: "totalXp", definition: "INTEGER NOT NULL DEFAULT 0")
+
+        sqlite3_exec(
+            db,
+            "UPDATE flash_activity_days SET goalMet = 1 WHERE goalMet = 0 AND goalTarget > 0 AND attempts >= goalTarget",
+            nil,
+            nil,
+            nil
+        )
+        sqlite3_exec(
+            db,
+            "UPDATE flash_activity_days SET xpEarned = correctCount * 10 WHERE xpEarned = 0 AND correctCount > 0",
+            nil,
+            nil,
+            nil
+        )
 
         var countStmt: OpaquePointer?
         var existingDaysCount: Int32 = 0
@@ -1229,14 +1631,20 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
         sqlite3_finalize(statsStmt)
 
         guard !seedByDay.isEmpty else { return }
+        let defGoal = FlashStreakSummary.defaultDailyGoal
         var insertStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO flash_activity_days (dayKey, attempts, correctCount) VALUES (?, ?, ?)", -1, &insertStmt, nil) == SQLITE_OK {
+        if sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO flash_activity_days (dayKey, attempts, correctCount, xpEarned, goalTarget, goalMet) VALUES (?, ?, ?, ?, ?, ?)", -1, &insertStmt, nil) == SQLITE_OK {
             for (dayKey, stats) in seedByDay {
+                let met: Int32 = stats.attempts >= defGoal ? 1 : 0
+                let xp: Int32 = Int32(stats.correct * 10)
                 sqlite3_reset(insertStmt)
                 sqlite3_clear_bindings(insertStmt)
                 sqlite3_bind_text(insertStmt, 1, dayKey, -1, transientDestructor)
                 sqlite3_bind_int(insertStmt, 2, Int32(stats.attempts))
                 sqlite3_bind_int(insertStmt, 3, Int32(stats.correct))
+                sqlite3_bind_int(insertStmt, 4, xp)
+                sqlite3_bind_int(insertStmt, 5, Int32(defGoal))
+                sqlite3_bind_int(insertStmt, 6, met)
                 sqlite3_step(insertStmt)
             }
         }

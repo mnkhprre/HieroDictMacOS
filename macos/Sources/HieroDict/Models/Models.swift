@@ -617,37 +617,162 @@ struct FlashLiteral: Identifiable, Hashable {
     }
 }
 
+enum FlashDeckScope: Hashable, Identifiable, CaseIterable {
+    case allMixed
+    case uniliteral
+    case biliteral
+    case triliteral
+    case multiliteral
+
+    var id: String {
+        switch self {
+        case .allMixed: return "all_mixed"
+        case .uniliteral: return LiteralCategory.uniliteral.rawValue
+        case .biliteral: return LiteralCategory.biliteral.rawValue
+        case .triliteral: return LiteralCategory.triliteral.rawValue
+        case .multiliteral: return LiteralCategory.multiliteral.rawValue
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .allMixed: return "All Mixed"
+        case .uniliteral: return LiteralCategory.uniliteral.title
+        case .biliteral: return LiteralCategory.biliteral.title
+        case .triliteral: return LiteralCategory.triliteral.title
+        case .multiliteral: return LiteralCategory.multiliteral.title
+        }
+    }
+
+    var category: LiteralCategory? {
+        switch self {
+        case .allMixed: return nil
+        case .uniliteral: return .uniliteral
+        case .biliteral: return .biliteral
+        case .triliteral: return .triliteral
+        case .multiliteral: return .multiliteral
+        }
+    }
+
+    func matches(_ literal: FlashLiteral) -> Bool {
+        guard let category else { return true }
+        return literal.category == category
+    }
+}
+
 struct FlashDayActivity: Identifiable, Hashable, Sendable {
     let dayKey: String
     let weekdayLabel: String
     let attempts: Int
     let correctCount: Int
+    let xpEarned: Int
+    let goalTarget: Int
+    let goalMet: Bool
     let isToday: Bool
 
     var id: String { dayKey }
-    var isCompleted: Bool { attempts > 0 }
+    var isCompleted: Bool { goalMet }
+    var hasPractice: Bool { attempts > 0 }
+}
+
+struct FlashCalendarDay: Identifiable, Hashable, Sendable {
+    let id: String
+    let dayKey: String
+    let dayNumber: Int
+    let isInMonth: Bool
+    let isToday: Bool
+    let isFuture: Bool
+    let attempts: Int
+    let correctCount: Int
+    let xpEarned: Int
+    let goalTarget: Int
+    let goalMet: Bool
+
+    var hasPractice: Bool { attempts > 0 }
+}
+
+struct FlashMonthCalendar: Hashable, Sendable {
+    let year: Int
+    let month: Int
+    let title: String
+    let days: [FlashCalendarDay]
+    let goalMetDays: Int
+    let practicedDays: Int
+    let totalAttempts: Int
+    let totalXp: Int
+    let canNavigateForward: Bool
+
+    static let empty = FlashMonthCalendar(
+        year: 2026,
+        month: 1,
+        title: "",
+        days: [],
+        goalMetDays: 0,
+        practicedDays: 0,
+        totalAttempts: 0,
+        totalXp: 0,
+        canNavigateForward: false
+    )
 }
 
 struct FlashStreakSummary: Hashable, Sendable {
+    static let goalOptions: [Int] = [10, 20, 30, 50]
+    static let defaultDailyGoal: Int = 20
+
     let currentDayStreak: Int
     let bestDayStreak: Int
+    let dailyGoal: Int
+    let goalCompletedToday: Bool
     let practicedToday: Bool
     let todayAttempts: Int
     let todayCorrect: Int
+    let todayXp: Int
+    let totalXp: Int
     let currentAnswerStreak: Int
     let bestAnswerStreak: Int
+    let totalGoalDays: Int
     let totalActiveDays: Int
     let recentDays: [FlashDayActivity]
+
+    var todayProgress: Double {
+        guard dailyGoal > 0 else { return 0 }
+        return min(1.0, Double(todayAttempts) / Double(dailyGoal))
+    }
+
+    var remainingForDailyGoal: Int {
+        max(0, dailyGoal - todayAttempts)
+    }
 
     static let empty = FlashStreakSummary(
         currentDayStreak: 0,
         bestDayStreak: 0,
+        dailyGoal: defaultDailyGoal,
+        goalCompletedToday: false,
         practicedToday: false,
         todayAttempts: 0,
         todayCorrect: 0,
+        todayXp: 0,
+        totalXp: 0,
         currentAnswerStreak: 0,
         bestAnswerStreak: 0,
+        totalGoalDays: 0,
         totalActiveDays: 0,
         recentDays: []
+    )
+}
+
+struct FlashAttemptOutcome: Hashable, Sendable {
+    let summary: FlashStreakSummary
+    let xpGained: Int
+    let comboBonusXp: Int
+    let dailyGoalBonusXp: Int
+    let justCompletedDailyGoal: Bool
+
+    static let empty = FlashAttemptOutcome(
+        summary: .empty,
+        xpGained: 0,
+        comboBonusXp: 0,
+        dailyGoalBonusXp: 0,
+        justCompletedDailyGoal: false
     )
 }
