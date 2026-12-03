@@ -7,6 +7,13 @@ struct SettingsView: View {
     @AppStorage("enableWindowBlur") private var enableWindowBlur: Bool = false
     @AppStorage("transliterationModel") private var transliterationModelRaw: String = TransliterationModel.british.rawValue
     @AppStorage("showPronunciation") private var showPronunciation: Bool = false
+    @AppStorage(FlashSoundPlayer.enabledKey) private var flashSoundsEnabled: Bool = true
+    @AppStorage(FlashSoundPlayer.volumeKey) private var flashSoundVolume: Double = 0.65
+    @AppStorage(FlashSoundPlayer.styleKey) private var flashSoundStyleRaw: String = FlashSoundStyle.warm.rawValue
+
+    private var selectedSoundStyle: FlashSoundStyle {
+        FlashSoundStyle(rawValue: flashSoundStyleRaw) ?? .warm
+    }
 
     @State private var clearedBannerVisible = false
     @State private var clearedTask: Task<Void, Never>? = nil
@@ -76,6 +83,60 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Flash Cards Audio") {
+                Toggle(isOn: $flashSoundsEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Achievement & Feedback Sounds")
+                        Text("Play subtle chimes for answers, combo streaks, daily goals, and finished sessions.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Picker("Sound Style", selection: $flashSoundStyleRaw) {
+                    ForEach(FlashSoundStyle.allCases) { style in
+                        Text(style.rawValue).tag(style.rawValue)
+                    }
+                }
+                .pickerStyle(.menu)
+                .disabled(!flashSoundsEnabled)
+
+                Text(selectedSoundStyle.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                LabeledContent("Volume") {
+                    HStack(spacing: 8) {
+                        Slider(value: $flashSoundVolume, in: 0.1...1.0)
+                            .frame(width: 140)
+                        Text("\(Int((flashSoundVolume * 100).rounded()))%")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                }
+                .disabled(!flashSoundsEnabled)
+
+                HStack(spacing: 8) {
+                    Text("Preview")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Correct") {
+                        FlashSoundPlayer.shared.play(.correct, ignoreEnabledFlag: true, styleOverride: selectedSoundStyle, volumeOverride: flashSoundVolume)
+                    }
+                    .controlSize(.small)
+                    Button("Combo") {
+                        FlashSoundPlayer.shared.play(.combo, ignoreEnabledFlag: true, styleOverride: selectedSoundStyle, volumeOverride: flashSoundVolume)
+                    }
+                    .controlSize(.small)
+                    Button("Daily Goal") {
+                        FlashSoundPlayer.shared.play(.dailyGoal, ignoreEnabledFlag: true, styleOverride: selectedSoundStyle, volumeOverride: flashSoundVolume)
+                    }
+                    .controlSize(.small)
+                }
+            }
+
             Section("SQLite Database") {
                 LabeledContent("Entries") {
                     Text("\(store.allEntries.count) Middle Egyptian words")
@@ -103,7 +164,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 470, height: 420)
+        .frame(width: 480, height: 560)
         .onDisappear {
             clearedTask?.cancel()
         }

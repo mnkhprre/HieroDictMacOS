@@ -7,6 +7,7 @@ struct FlashCardsView: View {
 
     @AppStorage("transliterationModel") private var transliterationModelRaw: String = TransliterationModel.british.rawValue
     @AppStorage("flashMixedDeckLimit") private var mixedDeckLimitRaw: Int = FlashMixedDeckLimit.limit50.rawValue
+    @AppStorage(FlashSoundPlayer.enabledKey) private var flashSoundsEnabled: Bool = true
     @Environment(\.useColorHieroglyphs) private var useColorHieroglyphs
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.hieroFontChoice) private var hieroFontChoice
@@ -229,6 +230,7 @@ struct FlashCardsView: View {
                 HStack(spacing: 6) {
                     dailyStreakBadge
                     xpBadge
+                    soundToggleButton
                 }
 
                 if studyMode == .quiz || studyMode == .slideShow {
@@ -351,6 +353,30 @@ struct FlashCardsView: View {
         }
         .buttonStyle(.plain)
         .help("Total XP: \(streak.totalXp) · Earned today: +\(streak.todayXp) XP")
+    }
+
+    private var soundToggleButton: some View {
+        Button {
+            flashSoundsEnabled.toggle()
+            if flashSoundsEnabled {
+                FlashSoundPlayer.shared.play(.correct, ignoreEnabledFlag: true)
+            }
+        } label: {
+            Image(systemName: flashSoundsEnabled ? "speaker.wave.2.fill" : "speaker.slash")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(flashSoundsEnabled ? AppTheme.slateAccent : .secondary)
+                .frame(width: 26, height: 22)
+                .background(
+                    Capsule()
+                        .fill(AppTheme.cardBackground)
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(AppTheme.subtleBorder, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(flashSoundsEnabled ? "Flash card sounds: On (click to mute)" : "Flash card sounds: Muted (click to enable)")
     }
 
     private var answerStreakPill: some View {
@@ -1313,6 +1339,12 @@ struct FlashCardsView: View {
                     }
                 )
 
+                FlashProgressChartCard(
+                    series: store.flashProgressSeries,
+                    dailyGoal: store.flashStreak.dailyGoal,
+                    totalXp: store.flashStreak.totalXp
+                )
+
                 HStack(spacing: 12) {
                     statSummaryCard(title: "Cards Practiced", value: "\(practiced.count) / \(all.count)", subtitle: "Unique phonetic signs")
                     statSummaryCard(title: "Total Attempts", value: "\(totalAttempts)", subtitle: "\(totalCorrect) right · \(totalWrong) wrong")
@@ -1677,6 +1709,7 @@ struct FlashCardsView: View {
         let outcome = store.recordFlashAttempt(literalId: target.id, isCorrect: isCorrect)
         lastOutcome = outcome
         sessionXp += outcome.xpGained
+        FlashSoundPlayer.shared.playForAttempt(isCorrect: isCorrect, outcome: outcome)
     }
 
     private func revealUnknownAnswer(for target: FlashLiteral) {
@@ -1692,9 +1725,12 @@ struct FlashCardsView: View {
         let outcome = store.recordFlashAttempt(literalId: target.id, isCorrect: false)
         lastOutcome = outcome
         sessionXp += outcome.xpGained
+        FlashSoundPlayer.shared.playForAttempt(isCorrect: false, outcome: outcome)
     }
 
     private func advanceQuizCard() {
+        let isHighSessionAccuracy = sessionAnswered == 0 || (Double(sessionCorrect) / Double(sessionAnswered)) >= 0.80
+
         if isMistakeReviewPhase {
             if !mistakeReviewQueue.isEmpty {
                 let completed = mistakeReviewQueue.removeFirst()
@@ -1705,6 +1741,7 @@ struct FlashCardsView: View {
             if mistakeReviewQueue.isEmpty {
                 isMistakeReviewPhase = false
                 isSessionFinished = true
+                FlashSoundPlayer.shared.play(.sessionComplete(highAccuracy: isHighSessionAccuracy))
                 return
             }
             selectedChoiceId = nil
@@ -1731,6 +1768,7 @@ struct FlashCardsView: View {
                 return
             }
             isSessionFinished = true
+            FlashSoundPlayer.shared.play(.sessionComplete(highAccuracy: isHighSessionAccuracy))
             return
         }
 

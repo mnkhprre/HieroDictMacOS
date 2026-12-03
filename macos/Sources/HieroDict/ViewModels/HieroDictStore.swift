@@ -56,6 +56,7 @@ final class HieroDictStore: ObservableObject {
     @Published var flashLiterals: [FlashLiteral] = []
     @Published var flashStreak: FlashStreakSummary = .empty
     @Published var flashMonthCalendar: FlashMonthCalendar = .empty
+    @Published var flashProgressSeries: [FlashProgressPoint] = []
 
     private var database: SQLiteDatabaseStore?
     private var entryById: [Int: HieroEntry] = [:]
@@ -117,6 +118,7 @@ final class HieroDictStore: ObservableObject {
         let flashLiterals: [FlashLiteral]
         let flashStreak: FlashStreakSummary
         let flashMonthCalendar: FlashMonthCalendar
+        let flashProgressSeries: [FlashProgressPoint]
     }
 
     /// Opens (and on first launch / upgrade, copies) the database and reads everything the UI
@@ -152,7 +154,8 @@ final class HieroDictStore: ObservableObject {
             cartoucheSignFrequencies: frequencies,
             flashLiterals: store.fetchFlashLiterals(),
             flashStreak: store.fetchFlashStreakSummary(now: now),
-            flashMonthCalendar: store.fetchFlashMonthCalendar(year: curYear, month: curMonth, now: now)
+            flashMonthCalendar: store.fetchFlashMonthCalendar(year: curYear, month: curMonth, now: now),
+            flashProgressSeries: store.fetchFlashProgressSeries(now: now)
         )
     }
 
@@ -189,6 +192,7 @@ final class HieroDictStore: ObservableObject {
         flashLiterals = data.flashLiterals
         flashStreak = data.flashStreak
         flashMonthCalendar = data.flashMonthCalendar
+        flashProgressSeries = data.flashProgressSeries
         calendarYear = data.flashMonthCalendar.year
         calendarMonth = data.flashMonthCalendar.month
         if activeSignFilter != nil {
@@ -333,6 +337,7 @@ final class HieroDictStore: ObservableObject {
         let now = Date()
         flashStreak = database.fetchFlashStreakSummary(now: now)
         flashMonthCalendar = database.fetchFlashMonthCalendar(year: calendarYear, month: calendarMonth, now: now)
+        flashProgressSeries = database.fetchFlashProgressSeries(now: now)
     }
 
     func setDailyFlashGoal(_ goal: Int) {
@@ -340,6 +345,7 @@ final class HieroDictStore: ObservableObject {
         let now = Date()
         flashStreak = database.setDailyFlashGoal(goal, now: now)
         flashMonthCalendar = database.fetchFlashMonthCalendar(year: calendarYear, month: calendarMonth, now: now)
+        flashProgressSeries = database.fetchFlashProgressSeries(now: now)
     }
 
     func navigateFlashCalendar(byMonths delta: Int) {
@@ -380,6 +386,7 @@ final class HieroDictStore: ObservableObject {
             flashStreak = result.summary
             if let database {
                 flashMonthCalendar = database.fetchFlashMonthCalendar(year: calendarYear, month: calendarMonth, now: nowDate)
+                flashProgressSeries = database.fetchFlashProgressSeries(now: nowDate)
             }
         } else {
             outcome = .empty
@@ -401,6 +408,7 @@ final class HieroDictStore: ObservableObject {
             flashStreak = updated
             if let database {
                 flashMonthCalendar = database.fetchFlashMonthCalendar(year: calendarYear, month: calendarMonth, now: now)
+                flashProgressSeries = database.fetchFlashProgressSeries(now: now)
             }
         }
         for idx in flashLiterals.indices {

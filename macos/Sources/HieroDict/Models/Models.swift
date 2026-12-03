@@ -798,3 +798,64 @@ struct FlashAttemptOutcome: Hashable, Sendable {
         justCompletedDailyGoal: false
     )
 }
+
+struct FlashProgressPoint: Identifiable, Hashable, Sendable {
+    let date: Date
+    let dayKey: String
+    let attempts: Int
+    let correctCount: Int
+    let xpEarned: Int
+    let cumulativeXp: Int
+    let goalTarget: Int
+    let goalMet: Bool
+
+    var id: String { dayKey }
+
+    var accuracyPercent: Double? {
+        guard attempts > 0 else { return nil }
+        return (Double(correctCount) / Double(attempts)) * 100.0
+    }
+}
+
+enum FlashProgressMetric: String, CaseIterable, Identifiable, Hashable {
+    case cumulativeXp = "XP Growth"
+    case accuracy = "Accuracy"
+    case dailyCards = "Daily Cards"
+
+    var id: String { rawValue }
+}
+
+enum FlashProgressRange: String, CaseIterable, Identifiable, Hashable {
+    case days7 = "7D"
+    case days30 = "30D"
+    case days90 = "90D"
+    case all = "All"
+
+    var id: String { rawValue }
+
+    var dayCount: Int? {
+        switch self {
+        case .days7: return 7
+        case .days30: return 30
+        case .days90: return 90
+        case .all: return nil
+        }
+    }
+}
+
+enum FlashSoundStyle: String, CaseIterable, Identifiable, Hashable {
+    case warm = "Warm Marimba"
+    case bright = "Bright Chime"
+    case minimal = "Minimal"
+
+    var id: String { rawValue }
+
+    var subtitle: String {
+        switch self {
+        case .warm: return "Soft wooden marimba and bell harmonies"
+        case .bright: return "Lively melodic chimes inspired by language apps"
+        case .minimal: return "Quiet, understated single-tone cues"
+        }
+    }
+}
+

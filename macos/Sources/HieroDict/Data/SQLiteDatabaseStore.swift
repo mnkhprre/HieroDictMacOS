@@ -1255,6 +1255,77 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
         }
     }
 
+    func fetchFlashProgressSeries(now: Date = Date()) -> [FlashProgressPoint] {
+        queue.sync {
+            guard let db else { return [] }
+            let meta = readFlashStreakMetaLocked(db: db)
+            let dailyGoal = max(1, meta.dailyGoal)
+            let daysMap = readAllDayActivitiesLocked(db: db, fallbackGoal: dailyGoal)
+            guard !daysMap.isEmpty else { return [] }
+
+            let calendar = Calendar.current
+            let todayStart = calendar.startOfDay(for: now)
+            let todayKey = Self.dayKey(for: todayStart, calendar: calendar)
+
+            var parsedDays: [(date: Date, key: String, row: FlashDayRow)] = []
+            parsedDays.reserveCapacity(daysMap.count)
+            for (key, row) in daysMap {
+                if let parsed = Self.date(fromDayKey: key, calendar: calendar) {
+                    let dayStart = calendar.startOfDay(for: parsed)
+                    if dayStart <= todayStart {
+                        parsedDays.append((dayStart, key, row))
+                    }
+                }
+            }
+            guard let earliestDate = parsedDays.map(\.date).min() else { return [] }
+
+            let maxHistoryStart = calendar.date(byAdding: .day, value: -1095, to: todayStart) ?? earliestDate
+            let startDate = max(earliestDate, maxHistoryStart)
+
+            let totalRecordedXp = daysMap.values.reduce(0) { $0 + $1.xpEarned }
+            var runningXp = max(0, meta.totalXp - totalRecordedXp)
+            for item in parsedDays where item.date < startDate {
+                runningXp += item.row.xpEarned
+            }
+
+            var points: [FlashProgressPoint] = []
+            var cursor = startDate
+            while cursor <= todayStart {
+                let key = Self.dayKey(for: cursor, calendar: calendar)
+                let isToday = (key == todayKey)
+                let row = daysMap[key]
+                let attempts = row?.attempts ?? 0
+                let correct = row?.correctCount ?? 0
+                let xp = row?.xpEarned ?? 0
+                let target = isToday ? dailyGoal : (row?.goalTarget ?? dailyGoal)
+                let met = isToday
+                    ? (attempts >= dailyGoal)
+                    : ((row?.goalMet ?? false) || (attempts > 0 && attempts >= target))
+
+                runningXp += xp
+                points.append(
+                    FlashProgressPoint(
+                        date: cursor,
+                        dayKey: key,
+                        attempts: attempts,
+                        correctCount: correct,
+                        xpEarned: xp,
+                        cumulativeXp: runningXp,
+                        goalTarget: target,
+                        goalMet: met
+                    )
+                )
+
+                guard let nextDay = calendar.date(byAdding: .day, value: 1, to: cursor), nextDay > cursor else {
+                    break
+                }
+                cursor = nextDay
+            }
+
+            return points
+        }
+    }
+
     func resetFlashStats(category: LiteralCategory?) -> FlashStreakSummary {
         queue.sync {
             guard let db else { return .empty }
