@@ -35,7 +35,9 @@ Powered by a bundled offline SQLite database (`hierodict.db`), HieroDict combine
 | :---: | :---: |
 | <img src="docs/screenshots/dictionary.jpg" alt="Dictionary with the word inspector open on ꜣwi ỉb, happy" width="440" /> | <img src="docs/screenshots/sign-list.jpg" alt="Gardiner sign list, category A: Man and his occupations" width="440" /> |
 | **Pharaohs & Royal Cartouches** | **Hieroglyph Flash Cards** |
-| <img src="docs/screenshots/pharaohs.jpg" alt="Tutankhamun's titulary with the Horus name inside a serekh" width="440" /> | <img src="docs/screenshots/flash-cards.jpg" alt="Uniliteral flash card quiz, hieroglyph to transliteration" width="440" /> |
+| <img src="docs/screenshots/pharaohs.jpg" alt="Tutankhamun's titulary with the Horus name inside a serekh" width="440" /> | <img src="docs/screenshots/flash-cards.jpg" alt="All Mixed flash card quiz with streak, XP, timer and sound controls in the toolbar" width="440" /> |
+| **Daily Streak & Calendar** | **Progress & Growth** |
+| <img src="docs/screenshots/flash-streak.jpg" alt="Three-day streak with daily goal complete and the December streak calendar" width="440" /> | <img src="docs/screenshots/flash-progress.jpg" alt="30-day XP growth chart with practice totals and overall accuracy" width="440" /> |
 
 ---
 
@@ -87,15 +89,27 @@ Powered by a bundled offline SQLite database (`hierodict.db`), HieroDict combine
 - One-click copy for resolved **Unicode Glyphs** or **Normalized / Raw MdC**.
 
 ### 5. Hieroglyph Flash Cards (`⌘5`)
-- **4 Phonetic Decks:** Uniliteral, Biliteral, Triliteral, and Multiliteral signs (**460 unique cards**), filterable by mastery/difficulty level.
+- **Phonetic Decks:** Uniliteral, Biliteral, Triliteral and Multiliteral signs (**460 unique cards**), plus an **All Mixed** deck that can be capped at **20, 30, 50 or 100 cards** per session. Every deck can be narrowed to **Beginner**, **Intermediate** or **Advanced** tiers.
 - **Four Study Modes:**
-  - **Quiz:** Multiple-choice recognition drills (`Hieroglyph → Transliteration` or `Transliteration → Hieroglyph`) with missed-card review.
-  - **Slide Show:** Hands-free timed card playback with auto-reveal intervals.
-  - **Study List:** Searchable phonetic reference table with instant sign details.
-  - **Statistics:** Persistent SQLite-backed accuracy tracking (`flash_stats`) per category and individual sign, with per-deck or full reset options.
+  - **Flash Cards (Quiz):** Multiple-choice drills in either direction (`Hieroglyph → Translit` or `Translit → Hieroglyph`), answered with keys **1–4** and advanced with **Enter / Space**. Missed cards return in a **Mistake Review** round before the **Session Complete** summary.
+  - **Slide Show:** Hands-free card playback with an adjustable reveal delay.
+  - **Study List:** Searchable phonetic reference table; click any sign for a detail sheet with its practice accuracy.
+  - **Statistics:** Category breakdown, **Signs Needing Review**, and per-deck or full reset (each behind a confirmation).
+- **Daily Streaks & Goals:** Pick a daily goal of **10, 20, 30 or 50 cards**. HieroDict tracks your current and best day streak, warns when today's streak is at risk, and shows every practiced and goal-met day on a monthly **streak calendar**.
+- **XP & Combos:** Each correct answer earns **10 XP**; answer streaks add a combo bonus (**+5** at 3 in a row, **+10** at 5, **+15** at 10), and completing the daily goal adds **+25 XP**.
+- **Progress & Growth Chart:** Plot **XP growth**, **accuracy** or **daily cards** over the last **7, 30 or 90 days** or your whole history.
+- **Countdown Timer (optional):** A per-card timer from **3 to 30 seconds**; unanswered cards count as incorrect when time runs out.
+- **Sound Feedback (optional):** Chimes for answers, combo streaks, daily goals and finished sessions, in three styles (**Warm Marimba**, **Bright Chime**, **Minimal**) with adjustable volume and a preview button.
+- All progress (accuracy, XP, streaks and daily activity) is stored locally in SQLite and carried over when the bundled database is upgraded.
 
 ### 6. Display & Themes
-- **Toolbar & Settings Controls (`⌘,`):** Toggle **Quadrat vs. Linear** stacking, **Square Guides**, **Colored Hieroglyphs**, fallback font (**UniHieroglyphica**, **Noto Sans Egyptian Hieroglyphs**, **Abydos**), glyph size (`Small`, `Medium`, `Large`), **System / Light / Dark** appearance, and optional window blur.
+- **Toolbar:** Toggle **Quadrat vs. Linear** stacking and **Square Guides**, and switch glyph size (`Small`, `Medium`, `Large`).
+- **Settings (`⌘,`):**
+  - **Rendering:** **Colored Hieroglyphs** and the fallback font (**UniHieroglyphica**, **Noto Sans Egyptian Hieroglyphs**, **Abydos**).
+  - **Transliteration:** British (Allen), European or MdC ASCII model, with optional schematic pronunciation.
+  - **Appearance:** **System / Light / Dark** theme and optional **window blur / translucency**, applied to both the main window and the menu bar search (off by default for maximum glyph clarity).
+  - **Flash Cards:** countdown timer, sound style and volume.
+  - **Database:** entry and sign counts, plus a one-click reset for saved bookmarks.
 
 ---
 
@@ -140,6 +154,8 @@ HieroDict includes a dedicated Swift MdC parser and CoreText/AppKit layout solve
 ### Prebuilt Release (macOS 14.0+)
 Download the latest `HieroDict-macOS-Universal.dmg` from [GitHub Releases](https://github.com/mnkhprre/HieroDictMacOS/releases), open the `.dmg`, and drag **HieroDict.app** into `/Applications`.
 
+Releases are built by the **Build & Release macOS DMG** GitHub Actions workflow. Pushing a `v*` tag publishes that version; running the workflow manually bumps the previous release by **patch**, **minor** or **major** (or uses an explicit tag) and generates the release notes automatically.
+
 ### Build & Package from Source
 
 **Requirements:**
@@ -178,6 +194,7 @@ cd macos && swift run
 ```text
 HieroDict/
 ├── database/
+│   ├── hierodict.db               # Master SQLite database (v5)
 │   └── hierodict.sql              # Core dictionary SQL dump
 ├── docs/screenshots/              # README screenshots & quadrat samples
 ├── macos/
@@ -188,12 +205,14 @@ HieroDict/
 │       ├── HieroDictApp.swift     # App entry point, commands & MenuBarExtra
 │       ├── Models/                # Domain models, transliteration & enums
 │       ├── ViewModels/            # HieroDictStore state coordinator
+│       ├── Audio/                 # FlashSoundPlayer (synthesized feedback chimes)
 │       ├── Data/                  # SQLite store, QuadratEngine, ColorHieroglyphStore,
 │       │                          # LigatureCatalog, FontRegistrar
 │       ├── Views/                 # Search, Dictionary, SignList, Pharaohs,
-│       │                          # FlashCards, QuadratCanvas, Inspector, Settings, About
+│       │                          # FlashCards (+ streak calendar & progress chart),
+│       │                          # QuadratCanvas, Inspector, Settings, About
 │       └── Resources/             # Bundled fonts (.ttf), hieroglyphs.png atlas,
-│                                  # ligatures.txt, hierodict.db (master SQLite database, v5), AppIcon.icns
+│                                  # ligatures.txt, hierodict.db (bundled copy), AppIcon.icns
 ├── LICENSE
 └── README.md
 ```
