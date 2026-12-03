@@ -79,6 +79,7 @@ struct HieroDictApp: App {
             MenuBarSearchView(store: store)
                 .environment(\.hieroFontChoice, store.hieroFontChoice)
                 .environment(\.useColorHieroglyphs, store.useColorHieroglyphs)
+                .environment(\.enableWindowBlur, enableWindowBlur)
                 .preferredColorScheme(colorScheme)
         }
         .menuBarExtraStyle(.window)

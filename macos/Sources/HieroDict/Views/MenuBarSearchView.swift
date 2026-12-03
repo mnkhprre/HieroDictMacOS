@@ -7,6 +7,7 @@ struct MenuBarSearchView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.hieroFontChoice) private var hieroFontChoice
     @Environment(\.useColorHieroglyphs) private var useColorHieroglyphs
+    @Environment(\.enableWindowBlur) private var enableWindowBlur
     @Environment(\.colorScheme) private var colorScheme
 
     @FocusState private var isQueryFocused: Bool
@@ -62,13 +63,10 @@ struct MenuBarSearchView: View {
             footerSection
         }
         .frame(width: 440, height: 500)
-        .background {
-            ZStack {
-                AppTheme.windowBackground
-                    .ignoresSafeArea()
-                OpaquePopoverWindowBackdrop(colorScheme: colorScheme)
-            }
-        }
+        .background(
+            WindowSurfaceBackground(translucent: enableWindowBlur)
+                .ignoresSafeArea()
+        )
         .onAppear {
             isQueryFocused = true
         }
@@ -77,30 +75,57 @@ struct MenuBarSearchView: View {
         }
     }
 
+    private func headerToggleButton(
+        isOn: Bool,
+        activeIcon: String,
+        inactiveIcon: String,
+        helpText: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: isOn ? activeIcon : inactiveIcon)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(isOn ? AppTheme.slateAccent : .secondary)
+                .frame(width: 28, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isOn ? AppTheme.slateAccent.opacity(0.16) : AppTheme.cardBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(isOn ? AppTheme.slateAccent.opacity(0.45) : AppTheme.subtleBorder, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+    }
+
     private var headerSection: some View {
         VStack(spacing: 10) {
-            HStack {
+            HStack(spacing: 6) {
                 Label("HieroDict Quick Search", systemImage: "text.book.closed")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(AppTheme.slateAccent)
 
                 Spacer()
 
-                Toggle(isOn: $store.useColorHieroglyphs) {
-                    Image(systemName: store.useColorHieroglyphs ? "paintpalette.fill" : "paintpalette")
-                        .font(.system(size: 12))
+                headerToggleButton(
+                    isOn: store.useColorHieroglyphs,
+                    activeIcon: "paintpalette.fill",
+                    inactiveIcon: "paintpalette",
+                    helpText: "Toggle Colored Hieroglyphs"
+                ) {
+                    store.useColorHieroglyphs.toggle()
                 }
-                .toggleStyle(.button)
-                .controlSize(.small)
-                .help("Toggle Colored Hieroglyphs")
 
-                Toggle(isOn: $store.useQuadratLayout) {
-                    Image(systemName: store.useQuadratLayout ? "square.grid.2x2.fill" : "text.alignleft")
-                        .font(.system(size: 12))
+                headerToggleButton(
+                    isOn: store.useQuadratLayout,
+                    activeIcon: "square.grid.2x2.fill",
+                    inactiveIcon: "text.alignleft",
+                    helpText: "Toggle Quadrat Stacking"
+                ) {
+                    store.useQuadratLayout.toggle()
                 }
-                .toggleStyle(.button)
-                .controlSize(.small)
-                .help("Toggle Quadrat Stacking")
             }
 
             HStack(spacing: 8) {
@@ -148,23 +173,30 @@ struct MenuBarSearchView: View {
                     }
                 } label: {
                     Text("𓋹")
-                        .font(.hiero(size: 16, choice: hieroFontChoice))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .font(.hiero(size: 15, choice: hieroFontChoice))
+                        .frame(width: 28, height: 24)
                         .foregroundStyle(showQuickGlyphs ? Color.white : AppTheme.slateAccent)
                         .background(
                             RoundedRectangle(cornerRadius: 5, style: .continuous)
                                 .fill(showQuickGlyphs ? AppTheme.prominentButtonTint : AppTheme.glyphTileBackground)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .stroke(showQuickGlyphs ? Color.clear : AppTheme.subtleBorder, lineWidth: 1)
                         )
                 }
                 .buttonStyle(.plain)
                 .help("Quick Hieroglyph Strip")
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(AppTheme.cardBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(AppTheme.subtleBorder, lineWidth: 1)
             )
 
             if showQuickGlyphs {
@@ -251,7 +283,7 @@ struct MenuBarSearchView: View {
                                 if item.isGlyph {
                                     HieroGlyphTileView(
                                         glyph: item.label,
-                                        size: 16,
+                                        size: 15,
                                         signLookup: store.signCache,
                                         monochromeColor: chipInk
                                     )
@@ -261,11 +293,15 @@ struct MenuBarSearchView: View {
                                         .foregroundStyle(AppTheme.slateAccent)
                                 }
                             }
+                            .frame(minHeight: 26)
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
                             .background(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .fill(item.isGlyph && useColorHieroglyphs && colorScheme == .dark ? chipPlateBg : AppTheme.cardBackground)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(AppTheme.subtleBorder, lineWidth: 1)
                             )
                         }
                         .buttonStyle(.plain)
@@ -655,15 +691,16 @@ struct MenuBarSearchView: View {
             Button("Open HieroDict") {
                 openMainAppWindow()
             }
-            .buttonStyle(.link)
+            .buttonStyle(.plain)
             .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(AppTheme.slateAccent)
 
             Spacer()
 
             Button("Quit") {
                 NSApp.terminate(nil)
             }
-            .buttonStyle(.link)
+            .buttonStyle(.plain)
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
         }
@@ -693,74 +730,6 @@ struct MenuBarSearchView: View {
             guard !Task.isCancelled else { return }
             withAnimation {
                 copiedFeedback = nil
-            }
-        }
-    }
-}
-
-private struct OpaquePopoverWindowBackdrop: NSViewRepresentable {
-    let colorScheme: ColorScheme
-
-    func makeNSView(context: Context) -> OpaquePopoverAnchorView {
-        OpaquePopoverAnchorView()
-    }
-
-    func updateNSView(_ nsView: OpaquePopoverAnchorView, context: Context) {
-        nsView.preferredAppearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
-        nsView.applyOpaqueAppearance()
-    }
-}
-
-private final class OpaquePopoverAnchorView: NSView {
-    var preferredAppearance: NSAppearance?
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        applyOpaqueAppearance()
-        DispatchQueue.main.async { [weak self] in
-            self?.applyOpaqueAppearance()
-        }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyOpaqueAppearance()
-    }
-
-    func applyOpaqueAppearance() {
-        guard let window else { return }
-        let appearance = preferredAppearance ?? window.effectiveAppearance
-        let opaqueColor = AppTheme.opaqueWindowNSColor(for: appearance)
-        window.isOpaque = true
-        window.alphaValue = 1.0
-        window.backgroundColor = opaqueColor
-
-        if let contentView = window.contentView {
-            makeOpaque(view: contentView, color: opaqueColor, depth: 0)
-            if let superview = contentView.superview {
-                makeOpaque(view: superview, color: opaqueColor, depth: 0)
-            }
-        }
-    }
-
-    private func makeOpaque(view: NSView, color: NSColor, depth: Int) {
-        guard depth <= 4 else { return }
-        if let effectView = view as? NSVisualEffectView {
-            effectView.state = .inactive
-            effectView.blendingMode = .withinWindow
-            effectView.material = .windowBackground
-            effectView.wantsLayer = true
-            effectView.layer?.backgroundColor = color.cgColor
-            effectView.layer?.isOpaque = true
-        } else if depth <= 1 {
-            view.wantsLayer = true
-            view.layer?.backgroundColor = color.cgColor
-        }
-        for subview in view.subviews {
-            if subview is NSVisualEffectView {
-                makeOpaque(view: subview, color: color, depth: depth + 1)
-            } else if depth < 2 {
-                makeOpaque(view: subview, color: color, depth: depth + 1)
             }
         }
     }
