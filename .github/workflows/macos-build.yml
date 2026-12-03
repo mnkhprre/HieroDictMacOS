@@ -168,6 +168,52 @@ jobs:
           name: HieroDict-macOS-Universal-DMG-${{ steps.version.outputs.tag_name }}
           path: macos/dist/HieroDict-macOS-Universal.dmg
 
+      - name: Prepare release notes from commit message
+        if: github.event_name != 'pull_request'
+        env:
+          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
+          NEXT_TAG: ${{ steps.version.outputs.tag_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+
+          def git_output(args):
+              try:
+                  return subprocess.check_output(["git", *args], text=True, stderr=subprocess.DEVNULL).strip()
+              except Exception:
+                  return ""
+
+          prev_tag = os.environ.get("PREV_TAG", "").strip()
+          commit_sha = git_output(["rev-parse", "--short", "HEAD"])
+          commit_subject = git_output(["log", "-1", "--pretty=%s"])
+          commit_body = git_output(["log", "-1", "--pretty=%b"])
+
+          sections = []
+          if commit_subject:
+              header = f"## {commit_subject}"
+              if commit_sha:
+                  header += f" (`{commit_sha}`)"
+              sections.append(header)
+          if commit_body:
+              sections.append(commit_body)
+
+          if prev_tag and git_output(["rev-parse", "--verify", f"refs/tags/{prev_tag}"]):
+              commits = git_output(["log", f"{prev_tag}..HEAD", "--no-merges", "--pretty=- %s (`%h`)"])
+              commit_lines = [line for line in commits.splitlines() if line.strip()]
+              if len(commit_lines) > 1:
+                  sections.append(f"### Commits since {prev_tag}\n" + "\n".join(commit_lines))
+
+          notes = "\n\n".join(sections).strip()
+          if not notes:
+              notes = f"Release {os.environ.get('NEXT_TAG', '').strip()}"
+
+          with open("release_notes.md", "w", encoding="utf-8") as f:
+              f.write(notes + "\n")
+
+          print(notes)
+          PY
+
       - name: Publish DMG to GitHub Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
@@ -175,6 +221,7 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
           name: HieroDict ${{ steps.version.outputs.tag_name }}
+          body_path: release_notes.md
           generate_release_notes: true
           make_latest: "true"
           files: macos/dist/HieroDict-macOS-Universal.dmg

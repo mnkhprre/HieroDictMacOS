@@ -64,6 +64,9 @@ final class HieroDictStore: ObservableObject {
     private var menuBarSearchTask: Task<Void, Never>?
     private var calendarYear: Int
     private var calendarMonth: Int
+    private var lastObservedYear: Int
+    private var lastObservedMonth: Int
+    private var dayChangeCancellable: AnyCancellable?
 
     /// Delay before a typed query hits the database, so fast typing runs one search, not one per key.
     private static let searchDebounce: Duration = .milliseconds(120)
@@ -98,11 +101,21 @@ final class HieroDictStore: ObservableObject {
             .flatMap(HieroFontChoice.init(rawValue:)) ?? .uniHieroglyphica
         let savedColor = UserDefaults.standard.object(forKey: "useColorHieroglyphs") as? Bool ?? true
         let nowComps = Calendar.current.dateComponents([.year, .month], from: Date())
-        self.calendarYear = nowComps.year ?? 2026
-        self.calendarMonth = nowComps.month ?? 1
+        let initYear = nowComps.year ?? 2026
+        let initMonth = nowComps.month ?? 1
+        self.calendarYear = initYear
+        self.calendarMonth = initMonth
+        self.lastObservedYear = initYear
+        self.lastObservedMonth = initMonth
         self.hieroFontChoice = savedFont
         self.useColorHieroglyphs = savedColor
         FontRegistrar.setFontChoice(savedFont)
+        self.dayChangeCancellable = NotificationCenter.default
+            .publisher(for: .NSCalendarDayChanged)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.refreshFlashStreak()
+            }
         loadInitialData()
     }
 
@@ -335,6 +348,15 @@ final class HieroDictStore: ObservableObject {
     func refreshFlashStreak() {
         guard let database else { return }
         let now = Date()
+        let nowComps = Calendar.current.dateComponents([.year, .month], from: now)
+        let curY = nowComps.year ?? calendarYear
+        let curM = nowComps.month ?? calendarMonth
+        if calendarYear == lastObservedYear && calendarMonth == lastObservedMonth {
+            calendarYear = curY
+            calendarMonth = curM
+        }
+        lastObservedYear = curY
+        lastObservedMonth = curM
         flashStreak = database.fetchFlashStreakSummary(now: now)
         flashMonthCalendar = database.fetchFlashMonthCalendar(year: calendarYear, month: calendarMonth, now: now)
         flashProgressSeries = database.fetchFlashProgressSeries(now: now)

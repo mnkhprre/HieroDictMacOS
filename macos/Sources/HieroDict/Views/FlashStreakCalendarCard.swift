@@ -19,10 +19,18 @@ struct FlashStreakCalendarCard: View {
     private var statusText: String {
         if streak.goalCompletedToday {
             return "Daily goal complete · \(streak.todayAttempts)/\(streak.dailyGoal) cards (\(streak.todayCorrect) correct)"
-        } else if streak.currentDayStreak > 0 {
+        } else if streak.isStreakAtRisk {
             let rem = streak.remainingForDailyGoal
             let word = rem == 1 ? "card" : "cards"
-            return "\(rem) more \(word) today to extend your streak (\(streak.todayAttempts)/\(streak.dailyGoal))"
+            return "\(rem) more \(word) before midnight to keep your \(streak.currentDayStreak)-day streak (\(streak.todayAttempts)/\(streak.dailyGoal))"
+        } else if streak.isStreakBroken {
+            let rem = streak.remainingForDailyGoal
+            let word = rem == 1 ? "card" : "cards"
+            if streak.todayAttempts > 0 {
+                return "Streak broken (was \(streak.lastBrokenStreak)d) · \(streak.todayAttempts)/\(streak.dailyGoal) cards · \(rem) more \(word) to restart"
+            } else {
+                return "Streak broken (was \(streak.lastBrokenStreak)d) · Complete \(streak.dailyGoal) cards today to start a new streak"
+            }
         } else if streak.todayAttempts > 0 {
             let rem = streak.remainingForDailyGoal
             let word = rem == 1 ? "card" : "cards"
@@ -35,20 +43,24 @@ struct FlashStreakCalendarCard: View {
     var body: some View {
         let isGoalMet = streak.goalCompletedToday
         let hasActiveStreak = streak.currentDayStreak > 0
-        let flameTint: Color = isGoalMet
-            ? Color.orange.opacity(0.85)
-            : (hasActiveStreak ? Color.orange.opacity(0.6) : .secondary)
+        let isBroken = streak.isStreakBroken
+        let flameTint: Color = {
+            if isGoalMet { return Color.orange.opacity(0.85) }
+            if hasActiveStreak { return Color.orange.opacity(0.6) }
+            if isBroken { return Color.red.opacity(0.65) }
+            return .secondary
+        }()
 
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 16) {
                 HStack(spacing: 12) {
                     ZStack {
                         Circle()
-                            .fill(isGoalMet ? Color.orange.opacity(0.11) : AppTheme.glyphTileBackground)
+                            .fill(isGoalMet ? Color.orange.opacity(0.11) : (isBroken ? Color.red.opacity(0.06) : AppTheme.glyphTileBackground))
                             .frame(width: 44, height: 44)
                             .overlay(
                                 Circle()
-                                    .stroke(isGoalMet ? Color.orange.opacity(0.3) : AppTheme.subtleBorder, lineWidth: 1)
+                                    .stroke(isGoalMet ? Color.orange.opacity(0.3) : (isBroken ? Color.red.opacity(0.24) : AppTheme.subtleBorder), lineWidth: 1)
                             )
                         Image(systemName: isGoalMet ? "flame.fill" : "flame")
                             .font(.system(size: 19, weight: .semibold))

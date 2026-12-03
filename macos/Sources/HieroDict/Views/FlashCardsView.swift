@@ -8,9 +8,12 @@ struct FlashCardsView: View {
     @AppStorage("transliterationModel") private var transliterationModelRaw: String = TransliterationModel.british.rawValue
     @AppStorage("flashMixedDeckLimit") private var mixedDeckLimitRaw: Int = FlashMixedDeckLimit.limit50.rawValue
     @AppStorage(FlashSoundPlayer.enabledKey) private var flashSoundsEnabled: Bool = true
+    @AppStorage("flashTimerEnabled") private var flashTimerEnabled: Bool = false
+    @AppStorage("flashTimerSeconds") private var flashTimerSeconds: Int = 10
     @Environment(\.useColorHieroglyphs) private var useColorHieroglyphs
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.hieroFontChoice) private var hieroFontChoice
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var studyMode: FlashStudyMode = .quiz
     @State private var selectedScope: FlashDeckScope = .allMixed
@@ -32,6 +35,10 @@ struct FlashCardsView: View {
     @State private var sessionXp: Int = 0
     @State private var lastOutcome: FlashAttemptOutcome? = nil
     @State private var lastAnswerWasCorrect: Bool? = nil
+    @State private var lastAnswerTimedOut: Bool = false
+    @State private var cardRemainingSeconds: Double = 10
+    @State private var timerCardToken: Int = 0
+    @State private var showTimerPopover: Bool = false
     @State private var missedLiteralIds: [Int] = []
     @State private var isMistakeReviewPhase: Bool = false
     @State private var mistakeReviewQueue: [FlashLiteral] = []
@@ -91,6 +98,35 @@ struct FlashCardsView: View {
         return store.flashLiterals.first(where: { $0.id == id }) ?? deck[currentIndex]
     }
 
+    private var clampedTimerSeconds: Int {
+        min(30, max(3, flashTimerSeconds))
+    }
+
+    private var timerSecondsSliderBinding: Binding<Double> {
+        Binding(
+            get: { Double(clampedTimerSeconds) },
+            set: { flashTimerSeconds = min(30, max(3, Int($0.rounded()))) }
+        )
+    }
+
+    private var isCardTimerRunning: Bool {
+        flashTimerEnabled
+            && store.selectedSection == .flashCards
+            && studyMode == .quiz
+            && !isSessionFinished
+            && !isQuizRevealed
+            && currentCard != nil
+            && selectedLiteralForDetail == nil
+            && !confirmResetAll
+            && confirmResetCategory == nil
+            && !showTimerPopover
+            && scenePhase == .active
+    }
+
+    private var timerTaskKey: String {
+        "\(isCardTimerRunning)-\(timerCardToken)-\(clampedTimerSeconds)"
+    }
+
     private var slideTaskKey: String {
         "\(studyMode == .slideShow)-\(isSlidePlaying)-\(currentIndex)-\(slideRevealed)-\(slideIntervalSeconds)-\(deck.count)"
     }
@@ -123,6 +159,8 @@ struct FlashCardsView: View {
             store.refreshFlashStreak()
             if deck.isEmpty {
                 rebuildDeck(resetSession: true)
+            } else if !isQuizRevealed {
+                resetCardTimer()
             }
         }
         .onChange(of: store.flashLiterals.count) {
@@ -147,12 +185,56 @@ struct FlashCardsView: View {
         .onChange(of: direction) {
             prepareQuizChoicesForCurrentCard()
         }
+        .onChange(of: flashTimerEnabled) {
+            if !isQuizRevealed {
+                resetCardTimer()
+            }
+        }
+        .onChange(of: flashTimerSeconds) {
+            if !isQuizRevealed {
+                resetCardTimer()
+            }
+        }
         .onChange(of: studyMode) {
             if studyMode != .slideShow {
                 isSlidePlaying = false
             }
             if studyMode == .quiz && quizChoices.isEmpty && !deck.isEmpty {
                 prepareQuizChoicesForCurrentCard()
+            }
+            if studyMode == .statistics {
+                store.refreshFlashStreak()
+            }
+        }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active {
+                store.refreshFlashStreak()
+            }
+        }
+        .onChange(of: store.selectedSection) {
+            if store.selectedSection == .flashCards {
+                store.refreshFlashStreak()
+            }
+        }
+        .task(id: timerTaskKey) {
+            guard isCardTimerRunning else { return }
+            if cardRemainingSeconds <= 0 {
+                handleCardTimeout()
+                return
+            }
+            var lastTick = Date()
+            while !Task.isCancelled && isCardTimerRunning {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled, isCardTimerRunning else { break }
+                let now = Date()
+                let delta = max(0, now.timeIntervalSince(lastTick))
+                lastTick = now
+                let nextRemaining = max(0, cardRemainingSeconds - delta)
+                cardRemainingSeconds = nextRemaining
+                if nextRemaining <= 0 {
+                    handleCardTimeout()
+                    break
+                }
             }
         }
         .task(id: slideTaskKey) {
@@ -230,6 +312,9 @@ struct FlashCardsView: View {
                 HStack(spacing: 6) {
                     dailyStreakBadge
                     xpBadge
+                    if studyMode == .quiz {
+                        timerControlButton
+                    }
                     soundToggleButton
                 }
 
@@ -285,13 +370,28 @@ struct FlashCardsView: View {
         let streak = store.flashStreak
         let goalMet = streak.goalCompletedToday
         let hasActiveStreak = streak.currentDayStreak > 0
-        let flameTint: Color = goalMet
-            ? Color.orange.opacity(0.85)
-            : (hasActiveStreak ? Color.orange.opacity(0.6) : .secondary)
-        let dayLabel = streak.currentDayStreak == 1 ? "1 day daily streak" : "\(streak.currentDayStreak) days daily streak"
-        let goalLabel = goalMet
-            ? "Daily goal complete (\(streak.todayAttempts)/\(streak.dailyGoal) cards)"
-            : "\(streak.todayAttempts)/\(streak.dailyGoal) cards today · \(streak.remainingForDailyGoal) left for streak"
+        let isBroken = streak.isStreakBroken
+        let flameTint: Color = {
+            if goalMet { return Color.orange.opacity(0.85) }
+            if hasActiveStreak { return Color.orange.opacity(0.6) }
+            if isBroken { return Color.red.opacity(0.65) }
+            return .secondary
+        }()
+        let dayLabel: String = {
+            if isBroken {
+                return "Streak broken (was \(streak.lastBrokenStreak)d)"
+            }
+            return streak.currentDayStreak == 1 ? "1 day daily streak" : "\(streak.currentDayStreak) days daily streak"
+        }()
+        let goalLabel: String = {
+            if goalMet {
+                return "Daily goal complete (\(streak.todayAttempts)/\(streak.dailyGoal) cards)"
+            }
+            if streak.isStreakAtRisk {
+                return "\(streak.todayAttempts)/\(streak.dailyGoal) cards today · \(streak.remainingForDailyGoal) left before midnight to keep streak"
+            }
+            return "\(streak.todayAttempts)/\(streak.dailyGoal) cards today · \(streak.remainingForDailyGoal) left to earn a streak"
+        }()
 
         return Button {
             studyMode = .statistics
@@ -377,6 +477,84 @@ struct FlashCardsView: View {
         }
         .buttonStyle(.plain)
         .help(flashSoundsEnabled ? "Flash card sounds: On (click to mute)" : "Flash card sounds: Muted (click to enable)")
+    }
+
+    private var timerControlButton: some View {
+        Button {
+            showTimerPopover.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "timer")
+                    .font(.system(size: 11, weight: .medium))
+                Text(flashTimerEnabled ? "\(clampedTimerSeconds)s" : "Off")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .contentTransition(.numericText())
+            }
+            .foregroundStyle(flashTimerEnabled ? AppTheme.slateAccent : .secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4.5)
+            .background(
+                Capsule()
+                    .fill(flashTimerEnabled ? AppTheme.slateAccent.opacity(0.08) : AppTheme.cardBackground)
+            )
+            .overlay(
+                Capsule()
+                    .stroke(flashTimerEnabled ? AppTheme.slateAccent.opacity(0.35) : AppTheme.subtleBorder, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .help(flashTimerEnabled ? "Card timer: \(clampedTimerSeconds)s per card (click to configure)" : "Card timer: Off (click to configure)")
+        .popover(isPresented: $showTimerPopover, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Toggle("Card Timer", isOn: $flashTimerEnabled)
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Spacer()
+                    if flashTimerEnabled {
+                        Text("\(clampedTimerSeconds)s")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(AppTheme.slateAccent)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Slider(value: timerSecondsSliderBinding, in: 3...30, step: 1)
+                        .disabled(!flashTimerEnabled)
+
+                    HStack(spacing: 6) {
+                        ForEach([5, 10, 15, 20], id: \.self) { sec in
+                            let isSelected = flashTimerEnabled && clampedTimerSeconds == sec
+                            Button("\(sec)s") {
+                                flashTimerSeconds = sec
+                                if !flashTimerEnabled {
+                                    flashTimerEnabled = true
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .regular, design: .monospaced))
+                            .foregroundStyle(isSelected ? AppTheme.slateAccent : .secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isSelected ? AppTheme.slateAccent.opacity(0.12) : AppTheme.glyphTileBackground)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(isSelected ? AppTheme.slateAccent.opacity(0.45) : AppTheme.subtleBorder, lineWidth: 1)
+                            )
+                        }
+                    }
+                }
+
+                Text("Unanswered cards count as incorrect when time runs out.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .frame(width: 248)
+        }
     }
 
     private var answerStreakPill: some View {
@@ -619,6 +797,10 @@ struct FlashCardsView: View {
                         ProgressView(value: quizProgressValue, total: 1.0)
                             .tint(isMistakeReviewPhase ? Color.orange.opacity(0.75) : AppTheme.slateAccent)
 
+                        if flashTimerEnabled {
+                            cardTimerBarView
+                        }
+
                         promptCardView(
                             card: card,
                             showAnswerInfo: isQuizRevealed,
@@ -684,14 +866,24 @@ struct FlashCardsView: View {
             }
         }()
 
+        let feedbackTitle: String = {
+            if wasCorrect { return "Correct" }
+            return lastAnswerTimedOut ? "Time's Up" : "Incorrect"
+        }()
+
+        let feedbackIcon: String = {
+            if wasCorrect { return "checkmark.circle.fill" }
+            return lastAnswerTimedOut ? "clock.badge.exclamationmark" : "xmark.circle.fill"
+        }()
+
         return HStack(spacing: 12) {
             HStack(spacing: 9) {
-                Image(systemName: wasCorrect ? "checkmark.circle.fill" : "xmark.circle.fill")
+                Image(systemName: feedbackIcon)
                     .font(.system(size: 16))
                     .foregroundStyle(iconColor)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(wasCorrect ? "Correct" : "Incorrect")
+                    Text(feedbackTitle)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.primary)
                     if !detailLine.isEmpty {
@@ -747,6 +939,58 @@ struct FlashCardsView: View {
                         .stroke(borderColor, lineWidth: 1)
                 )
         )
+    }
+
+    private var cardTimerBarView: some View {
+        let total = Double(clampedTimerSeconds)
+        let remaining = max(0, min(total, cardRemainingSeconds))
+        let fraction = total > 0 ? (remaining / total) : 0
+        let isUrgent = remaining <= min(3.0, total * 0.30)
+        let barColor: Color = {
+            if lastAnswerTimedOut || remaining <= 0 {
+                return Color.red.opacity(0.80)
+            }
+            if isUrgent {
+                return Color.orange.opacity(0.85)
+            }
+            return AppTheme.slateAccent
+        }()
+        let secondsDisplay = Int(ceil(remaining))
+        let isPaused = !isQuizRevealed && !isCardTimerRunning
+
+        return HStack(spacing: 10) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(AppTheme.subtleBorder.opacity(0.55))
+                    Capsule()
+                        .fill(barColor)
+                        .frame(width: max(0, geo.size.width * fraction))
+                }
+            }
+            .frame(height: 4.5)
+
+            HStack(spacing: 4) {
+                Image(systemName: "timer")
+                    .font(.system(size: 10.5, weight: .medium))
+                if lastAnswerTimedOut {
+                    Text("Time's up")
+                        .font(.system(size: 11, weight: .semibold))
+                } else {
+                    Text("\(secondsDisplay)s")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .contentTransition(.numericText())
+                    if isPaused {
+                        Text("· Paused")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .foregroundStyle((lastAnswerTimedOut || isUrgent) ? barColor : .secondary)
+            .fixedSize()
+        }
+        .padding(.horizontal, 2)
     }
 
     private func promptCardView(card: FlashLiteral, showAnswerInfo: Bool, showPromptGlyph: Bool) -> some View {
@@ -1018,12 +1262,14 @@ struct FlashCardsView: View {
                             sessionXp = 0
                             lastOutcome = nil
                             lastAnswerWasCorrect = nil
+                            lastAnswerTimedOut = false
                             missedLiteralIds = []
                             isMistakeReviewPhase = false
                             mistakeReviewQueue = []
                             mistakeReviewTotal = 0
                             isSessionFinished = false
                             prepareQuizChoicesForCurrentCard()
+                            resetCardTimer()
                         } label: {
                             Label("Practice \(missedCards.count) Missed Again", systemImage: "exclamationmark.arrow.circlepath")
                         }
@@ -1526,6 +1772,7 @@ struct FlashCardsView: View {
             sessionXp = 0
             lastOutcome = nil
             lastAnswerWasCorrect = nil
+            lastAnswerTimedOut = false
             missedLiteralIds = []
             isMistakeReviewPhase = false
             mistakeReviewQueue = []
@@ -1533,6 +1780,7 @@ struct FlashCardsView: View {
             isSessionFinished = false
         }
         prepareQuizChoicesForCurrentCard()
+        resetCardTimer()
     }
 
     private func selectSmartMixedDeck(from pool: [FlashLiteral], limit: Int) -> [FlashLiteral] {
@@ -1649,6 +1897,7 @@ struct FlashCardsView: View {
               selectedLiteralForDetail == nil,
               !confirmResetAll,
               confirmResetCategory == nil,
+              !showTimerPopover,
               currentCard != nil else {
             return false
         }
@@ -1689,6 +1938,30 @@ struct FlashCardsView: View {
         }
     }
 
+    private func resetCardTimer() {
+        cardRemainingSeconds = Double(clampedTimerSeconds)
+        lastAnswerTimedOut = false
+        timerCardToken += 1
+    }
+
+    private func handleCardTimeout() {
+        guard !isQuizRevealed, let target = currentCard else { return }
+        selectedChoiceId = nil
+        isQuizRevealed = true
+        sessionAnswered += 1
+        sessionCurrentStreak = 0
+        lastAnswerWasCorrect = false
+        lastAnswerTimedOut = true
+        cardRemainingSeconds = 0
+        if !missedLiteralIds.contains(target.id) {
+            missedLiteralIds.append(target.id)
+        }
+        let outcome = store.recordFlashAttempt(literalId: target.id, isCorrect: false)
+        lastOutcome = outcome
+        sessionXp += outcome.xpGained
+        FlashSoundPlayer.shared.playForAttempt(isCorrect: false, outcome: outcome)
+    }
+
     private func selectQuizChoice(_ choice: FlashLiteral, target: FlashLiteral) {
         guard !isQuizRevealed else { return }
         selectedChoiceId = choice.id
@@ -1696,6 +1969,7 @@ struct FlashCardsView: View {
         sessionAnswered += 1
         let isCorrect = choice.id == target.id
         lastAnswerWasCorrect = isCorrect
+        lastAnswerTimedOut = false
         if isCorrect {
             sessionCorrect += 1
             sessionCurrentStreak += 1
@@ -1719,6 +1993,7 @@ struct FlashCardsView: View {
         sessionAnswered += 1
         sessionCurrentStreak = 0
         lastAnswerWasCorrect = false
+        lastAnswerTimedOut = false
         if !missedLiteralIds.contains(target.id) {
             missedLiteralIds.append(target.id)
         }
@@ -1749,6 +2024,7 @@ struct FlashCardsView: View {
             lastOutcome = nil
             lastAnswerWasCorrect = nil
             prepareQuizChoicesForCurrentCard()
+            resetCardTimer()
             return
         }
 
@@ -1765,6 +2041,7 @@ struct FlashCardsView: View {
                 lastOutcome = nil
                 lastAnswerWasCorrect = nil
                 prepareQuizChoicesForCurrentCard()
+                resetCardTimer()
                 return
             }
             isSessionFinished = true
@@ -1778,6 +2055,7 @@ struct FlashCardsView: View {
         lastOutcome = nil
         lastAnswerWasCorrect = nil
         prepareQuizChoicesForCurrentCard()
+        resetCardTimer()
     }
 
     private func advanceSlide(by delta: Int) {

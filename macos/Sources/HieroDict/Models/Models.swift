@@ -754,7 +754,16 @@ struct FlashStreakSummary: Hashable, Sendable {
     let bestAnswerStreak: Int
     let totalGoalDays: Int
     let totalActiveDays: Int
+    let lastBrokenStreak: Int
     let recentDays: [FlashDayActivity]
+
+    var isStreakBroken: Bool {
+        currentDayStreak == 0 && !goalCompletedToday && lastBrokenStreak > 0
+    }
+
+    var isStreakAtRisk: Bool {
+        currentDayStreak > 0 && !goalCompletedToday
+    }
 
     var todayProgress: Double {
         guard dailyGoal > 0 else { return 0 }
@@ -779,6 +788,7 @@ struct FlashStreakSummary: Hashable, Sendable {
         bestAnswerStreak: 0,
         totalGoalDays: 0,
         totalActiveDays: 0,
+        lastBrokenStreak: 0,
         recentDays: []
     )
 }

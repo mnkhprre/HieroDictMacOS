@@ -990,7 +990,20 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
 
             let currentMeta = readFlashStreakMetaLocked(db: db)
             let dailyGoal = max(1, currentMeta.dailyGoal)
-            let nextAnswer = isCorrect ? (currentMeta.currentAnswerStreak + 1) : 0
+
+            let eventDate = Date(timeIntervalSince1970: timestamp)
+            let calendar = Calendar.current
+            let todayStart = calendar.startOfDay(for: eventDate)
+            let dayKey = Self.dayKey(for: todayStart, calendar: calendar)
+            let existingToday = readDayActivityLocked(db: db, dayKey: dayKey, fallbackGoal: dailyGoal)
+
+            let yesterdayKey: String? = calendar.date(byAdding: .day, value: -1, to: todayStart)
+                .map { Self.dayKey(for: $0, calendar: calendar) }
+            let yesterdayRow = yesterdayKey.map { readDayActivityLocked(db: db, dayKey: $0, fallbackGoal: dailyGoal) }
+            let hasContinuousActivity = existingToday.attempts > 0 || (yesterdayRow?.attempts ?? 0) > 0
+            let effectiveAnswerStreak = hasContinuousActivity ? currentMeta.currentAnswerStreak : 0
+
+            let nextAnswer = isCorrect ? (effectiveAnswerStreak + 1) : 0
             let nextBestAnswer = max(currentMeta.bestAnswerStreak, nextAnswer)
 
             let baseXp = isCorrect ? 10 : 0
@@ -1002,13 +1015,10 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
                 return 0
             }()
 
-            let eventDate = Date(timeIntervalSince1970: timestamp)
-            let dayKey = Self.dayKey(for: eventDate)
-            let existingToday = readDayActivityLocked(db: db, dayKey: dayKey, fallbackGoal: dailyGoal)
             let newAttempts = existingToday.attempts + 1
             let newCorrect = existingToday.correctCount + (isCorrect ? 1 : 0)
-            let wasGoalMet = existingToday.goalMet || existingToday.attempts >= dailyGoal
-            let nowGoalMet = wasGoalMet || newAttempts >= dailyGoal
+            let wasGoalMet = existingToday.attempts >= dailyGoal
+            let nowGoalMet = newAttempts >= dailyGoal
             let justCompletedDailyGoal = !wasGoalMet && nowGoalMet
             let dailyGoalBonusXp = justCompletedDailyGoal ? 25 : 0
             let xpGained = baseXp + comboBonusXp + dailyGoalBonusXp
@@ -1068,6 +1078,7 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
                 bestAnswerStreak: nextBestAnswer,
                 totalGoalDays: provisional.totalGoalDays,
                 totalActiveDays: provisional.totalActiveDays,
+                lastBrokenStreak: provisional.lastBrokenStreak,
                 recentDays: provisional.recentDays
             )
             return FlashAttemptOutcome(
@@ -1475,15 +1486,18 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
             if key == todayKey {
                 return row.attempts >= dailyGoal
             }
-            return row.goalMet || row.attempts >= row.goalTarget
+            return row.attempts >= max(1, row.goalTarget)
         }
 
         let todayStats = daysMap[todayKey]
         let practicedToday = (todayStats?.attempts ?? 0) > 0
         let goalCompletedToday = isGoalMetForKey(todayKey)
+        let yesterdayDate = calendar.date(byAdding: .day, value: -1, to: todayStart)
+        let yesterdayKey = yesterdayDate.map { Self.dayKey(for: $0, calendar: calendar) }
+        let practicedYesterday = yesterdayKey.flatMap { daysMap[$0]?.attempts }.map { $0 > 0 } ?? false
 
         var currentDayStreak = 0
-        var cursor: Date? = goalCompletedToday ? todayStart : calendar.date(byAdding: .day, value: -1, to: todayStart)
+        var cursor: Date? = goalCompletedToday ? todayStart : yesterdayDate
         while let date = cursor {
             let key = Self.dayKey(for: date, calendar: calendar)
             if isGoalMetForKey(key) {
@@ -1497,6 +1511,7 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
         let goalMetKeys = daysMap.keys.filter { isGoalMetForKey($0) }
         let sortedGoalDates = goalMetKeys
             .compactMap { Self.date(fromDayKey: $0, calendar: calendar) }
+            .filter { $0 <= todayStart }
             .sorted()
 
         var longestRun = 0
@@ -1514,6 +1529,35 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
                 longestRun = activeRun
             }
             previousDate = date
+        }
+
+        var lastBrokenStreak = 0
+        if currentDayStreak == 0 && !goalCompletedToday, let latestGoalDate = sortedGoalDates.last {
+            var brokenCursor: Date? = latestGoalDate
+            while let date = brokenCursor {
+                let key = Self.dayKey(for: date, calendar: calendar)
+                if isGoalMetForKey(key) {
+                    lastBrokenStreak += 1
+                    brokenCursor = calendar.date(byAdding: .day, value: -1, to: date)
+                } else {
+                    break
+                }
+            }
+        }
+
+        let hasContinuousActivity = practicedToday || practicedYesterday
+        let resolvedAnswerStreak = hasContinuousActivity ? meta.currentAnswerStreak : 0
+        if metaOverride == nil && !hasContinuousActivity && meta.currentAnswerStreak > 0 {
+            saveFlashStreakMetaLocked(
+                db: db,
+                meta: FlashMetaRow(
+                    currentAnswerStreak: 0,
+                    bestAnswerStreak: meta.bestAnswerStreak,
+                    bestDayStreak: max(meta.bestDayStreak, longestRun),
+                    dailyGoal: dailyGoal,
+                    totalXp: meta.totalXp
+                )
+            )
         }
 
         let bestDayStreak = max(meta.bestDayStreak, longestRun, currentDayStreak)
@@ -1556,10 +1600,11 @@ final class SQLiteDatabaseStore: @unchecked Sendable {
             todayCorrect: todayStats?.correctCount ?? 0,
             todayXp: todayStats?.xpEarned ?? 0,
             totalXp: resolvedTotalXp,
-            currentAnswerStreak: meta.currentAnswerStreak,
+            currentAnswerStreak: resolvedAnswerStreak,
             bestAnswerStreak: meta.bestAnswerStreak,
             totalGoalDays: goalMetKeys.count,
             totalActiveDays: daysMap.count,
+            lastBrokenStreak: lastBrokenStreak,
             recentDays: recentDays
         )
     }

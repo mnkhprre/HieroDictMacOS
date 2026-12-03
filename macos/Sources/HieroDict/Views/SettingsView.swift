@@ -10,9 +10,22 @@ struct SettingsView: View {
     @AppStorage(FlashSoundPlayer.enabledKey) private var flashSoundsEnabled: Bool = true
     @AppStorage(FlashSoundPlayer.volumeKey) private var flashSoundVolume: Double = 0.65
     @AppStorage(FlashSoundPlayer.styleKey) private var flashSoundStyleRaw: String = FlashSoundStyle.warm.rawValue
+    @AppStorage("flashTimerEnabled") private var flashTimerEnabled: Bool = false
+    @AppStorage("flashTimerSeconds") private var flashTimerSeconds: Int = 10
 
     private var selectedSoundStyle: FlashSoundStyle {
         FlashSoundStyle(rawValue: flashSoundStyleRaw) ?? .warm
+    }
+
+    private var clampedTimerSeconds: Int {
+        min(30, max(3, flashTimerSeconds))
+    }
+
+    private var timerSliderBinding: Binding<Double> {
+        Binding(
+            get: { Double(clampedTimerSeconds) },
+            set: { flashTimerSeconds = min(30, max(3, Int($0.rounded()))) }
+        )
     }
 
     @State private var clearedBannerVisible = false
@@ -81,6 +94,29 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+            }
+
+            Section("Flash Cards Timer") {
+                Toggle(isOn: $flashTimerEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Per-Card Countdown Timer")
+                        Text("Count unanswered flash cards as incorrect when time runs out.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                LabeledContent("Time Limit") {
+                    HStack(spacing: 8) {
+                        Slider(value: timerSliderBinding, in: 3...30, step: 1)
+                            .frame(width: 140)
+                        Text("\(clampedTimerSeconds)s")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                }
+                .disabled(!flashTimerEnabled)
             }
 
             Section("Flash Cards Audio") {
@@ -164,7 +200,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 560)
+        .frame(width: 480, height: 640)
         .onDisappear {
             clearedTask?.cancel()
         }
