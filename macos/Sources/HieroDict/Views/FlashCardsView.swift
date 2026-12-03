@@ -132,6 +132,53 @@ struct FlashCardsView: View {
     }
 
     var body: some View {
+        lifecycleObservedLayout
+            .sheet(item: $selectedLiteralForDetail) { item in
+                FlashLiteralDetailSheet(
+                    literal: item,
+                    translitModel: translitModel,
+                    signLookup: store.signCache,
+                    onClose: { selectedLiteralForDetail = nil },
+                    onFindWords: {
+                        selectedLiteralForDetail = nil
+                        store.filterBySign(item.gardinerCode)
+                    }
+                )
+            }
+            .alert("Reset All Flash Card Statistics?", isPresented: $confirmResetAll) {
+                Button("Reset All", role: .destructive) {
+                    store.resetFlashStats(category: nil)
+                    sessionCurrentStreak = 0
+                    sessionBestStreak = 0
+                    sessionXp = 0
+                    lastOutcome = nil
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This clears your practiced accuracy history, XP, and daily/answer streaks across all 460 phonetic signs. Your daily goal setting will be kept.")
+            }
+            .alert(
+                "Reset \(confirmResetCategory?.title ?? "") Statistics?",
+                isPresented: Binding(
+                    get: { confirmResetCategory != nil },
+                    set: { if !$0 { confirmResetCategory = nil } }
+                )
+            ) {
+                Button("Reset Category", role: .destructive) {
+                    if let cat = confirmResetCategory {
+                        store.resetFlashStats(category: cat)
+                    }
+                    confirmResetCategory = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    confirmResetCategory = nil
+                }
+            } message: {
+                Text("This clears accuracy records for signs in this category.")
+            }
+    }
+
+    private var mainLayout: some View {
         VStack(spacing: 0) {
             headerControlsBar
             Divider()
@@ -155,143 +202,118 @@ struct FlashCardsView: View {
             QuizKeyMonitorView(onKeyDown: handleQuizKeyDown)
                 .frame(width: 0, height: 0)
         )
-        .onAppear {
-            store.refreshFlashStreak()
-            if deck.isEmpty {
-                rebuildDeck(resetSession: true)
-            } else if !isQuizRevealed {
-                resetCardTimer()
+    }
+
+    private var deckObservedLayout: some View {
+        mainLayout
+            .onAppear {
+                store.refreshFlashStreak()
+                if deck.isEmpty {
+                    rebuildDeck(resetSession: true)
+                } else if !isQuizRevealed {
+                    resetCardTimer()
+                }
             }
-        }
-        .onChange(of: store.flashLiterals.count) {
-            if deck.isEmpty {
-                rebuildDeck(resetSession: true)
+            .onChange(of: store.flashLiterals.count) {
+                if deck.isEmpty {
+                    rebuildDeck(resetSession: true)
+                }
             }
-        }
-        .onChange(of: selectedScope) {
-            rebuildDeck(resetSession: true)
-        }
-        .onChange(of: selectedLevel) {
-            rebuildDeck(resetSession: true)
-        }
-        .onChange(of: mixedDeckLimitRaw) {
-            if selectedScope == .allMixed {
+            .onChange(of: selectedScope) {
                 rebuildDeck(resetSession: true)
             }
-        }
-        .onChange(of: isShuffled) {
-            rebuildDeck(resetSession: true)
-        }
-        .onChange(of: direction) {
-            prepareQuizChoicesForCurrentCard()
-        }
-        .onChange(of: flashTimerEnabled) {
-            if !isQuizRevealed {
-                resetCardTimer()
+            .onChange(of: selectedLevel) {
+                rebuildDeck(resetSession: true)
             }
-        }
-        .onChange(of: flashTimerSeconds) {
-            if !isQuizRevealed {
-                resetCardTimer()
+            .onChange(of: mixedDeckLimitRaw) {
+                if selectedScope == .allMixed {
+                    rebuildDeck(resetSession: true)
+                }
             }
-        }
-        .onChange(of: studyMode) {
-            if studyMode != .slideShow {
-                isSlidePlaying = false
+            .onChange(of: isShuffled) {
+                rebuildDeck(resetSession: true)
             }
-            if studyMode == .quiz && quizChoices.isEmpty && !deck.isEmpty {
+            .onChange(of: direction) {
                 prepareQuizChoicesForCurrentCard()
             }
-            if studyMode == .statistics {
-                store.refreshFlashStreak()
+    }
+
+    private var lifecycleObservedLayout: some View {
+        deckObservedLayout
+            .onChange(of: flashTimerEnabled) {
+                if !isQuizRevealed {
+                    resetCardTimer()
+                }
             }
-        }
-        .onChange(of: scenePhase) {
-            if scenePhase == .active {
-                store.refreshFlashStreak()
+            .onChange(of: flashTimerSeconds) {
+                if !isQuizRevealed {
+                    resetCardTimer()
+                }
             }
-        }
-        .onChange(of: store.selectedSection) {
-            if store.selectedSection == .flashCards {
-                store.refreshFlashStreak()
+            .onChange(of: studyMode) {
+                if studyMode != .slideShow {
+                    isSlidePlaying = false
+                }
+                if studyMode == .quiz && quizChoices.isEmpty && !deck.isEmpty {
+                    prepareQuizChoicesForCurrentCard()
+                }
+                if studyMode == .statistics {
+                    store.refreshFlashStreak()
+                }
             }
+            .onChange(of: scenePhase) {
+                if scenePhase == .active {
+                    store.refreshFlashStreak()
+                }
+            }
+            .onChange(of: store.selectedSection) {
+                if store.selectedSection == .flashCards {
+                    store.refreshFlashStreak()
+                }
+            }
+            .task(id: timerTaskKey) {
+                await runCardTimerLoop()
+            }
+            .task(id: slideTaskKey) {
+                await runSlideAutoAdvance()
+            }
+    }
+
+    @MainActor
+    private func runCardTimerLoop() async {
+        guard isCardTimerRunning else { return }
+        if cardRemainingSeconds <= 0 {
+            handleCardTimeout()
+            return
         }
-        .task(id: timerTaskKey) {
-            guard isCardTimerRunning else { return }
-            if cardRemainingSeconds <= 0 {
+        var lastTick = Date()
+        while !Task.isCancelled && isCardTimerRunning {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, isCardTimerRunning else { break }
+            let now = Date()
+            let delta = max(0, now.timeIntervalSince(lastTick))
+            lastTick = now
+            let nextRemaining = max(0, cardRemainingSeconds - delta)
+            cardRemainingSeconds = nextRemaining
+            if nextRemaining <= 0 {
                 handleCardTimeout()
-                return
-            }
-            var lastTick = Date()
-            while !Task.isCancelled && isCardTimerRunning {
-                try? await Task.sleep(for: .milliseconds(50))
-                guard !Task.isCancelled, isCardTimerRunning else { break }
-                let now = Date()
-                let delta = max(0, now.timeIntervalSince(lastTick))
-                lastTick = now
-                let nextRemaining = max(0, cardRemainingSeconds - delta)
-                cardRemainingSeconds = nextRemaining
-                if nextRemaining <= 0 {
-                    handleCardTimeout()
-                    break
-                }
+                break
             }
         }
-        .task(id: slideTaskKey) {
-            guard studyMode == .slideShow, isSlidePlaying, !deck.isEmpty else { return }
-            let delay = max(1, slideIntervalSeconds)
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, studyMode == .slideShow, isSlidePlaying else { return }
-            if !slideRevealed {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    slideRevealed = true
-                }
-            } else {
-                advanceSlide(by: 1)
+    }
+
+    @MainActor
+    private func runSlideAutoAdvance() async {
+        guard studyMode == .slideShow, isSlidePlaying, !deck.isEmpty else { return }
+        let delay = max(1, slideIntervalSeconds)
+        try? await Task.sleep(for: .seconds(delay))
+        guard !Task.isCancelled, studyMode == .slideShow, isSlidePlaying else { return }
+        if !slideRevealed {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                slideRevealed = true
             }
-        }
-        .sheet(item: $selectedLiteralForDetail) { item in
-            FlashLiteralDetailSheet(
-                literal: item,
-                translitModel: translitModel,
-                signLookup: store.signCache,
-                onClose: { selectedLiteralForDetail = nil },
-                onFindWords: {
-                    selectedLiteralForDetail = nil
-                    store.filterBySign(item.gardinerCode)
-                }
-            )
-        }
-        .alert("Reset All Flash Card Statistics?", isPresented: $confirmResetAll) {
-            Button("Reset All", role: .destructive) {
-                store.resetFlashStats(category: nil)
-                sessionCurrentStreak = 0
-                sessionBestStreak = 0
-                sessionXp = 0
-                lastOutcome = nil
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This clears your practiced accuracy history, XP, and daily/answer streaks across all 460 phonetic signs. Your daily goal setting will be kept.")
-        }
-        .alert(
-            "Reset \(confirmResetCategory?.title ?? "") Statistics?",
-            isPresented: Binding(
-                get: { confirmResetCategory != nil },
-                set: { if !$0 { confirmResetCategory = nil } }
-            )
-        ) {
-            Button("Reset Category", role: .destructive) {
-                if let cat = confirmResetCategory {
-                    store.resetFlashStats(category: cat)
-                }
-                confirmResetCategory = nil
-            }
-            Button("Cancel", role: .cancel) {
-                confirmResetCategory = nil
-            }
-        } message: {
-            Text("This clears accuracy records for signs in this category.")
+        } else {
+            advanceSlide(by: 1)
         }
     }
 
